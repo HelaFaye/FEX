@@ -999,6 +999,9 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
       BindOrRestart(Target);
     }
 
+    // Guest opcode provenance is scoped to this IR code block.
+    CurrentGuestRIPValid = false;
+
     for (auto [CodeNode, IROp] : IR->GetCode(BlockNode)) {
       switch (IROp->Op) {
 #define REGISTER_OP(op, x) \
