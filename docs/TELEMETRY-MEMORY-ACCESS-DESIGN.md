@@ -1,0 +1,160 @@
+# FEX guest memory-access telemetry backend
+
+**Status:** design and implementation plan; runtime instrumentation is not implemented by this document.  
+**Scope:** `HelaFaye/FEX` fork only.  
+**Primary target:** FEX's AArch64 execution backend observing x86/x86-64 guest memory operations.  
+**Out of scope:** native Windows ETW/PEBS/IBS collection, changes to upstream `FEX-Emu/FEX`, and claims that this backend measures physical DRAM or storage traffic.
+
+## 1. Fork policy and provenance boundary
+
+This work is permitted under the fork-local policy in the root `AGENTS.md`, `CLAUDE.md`, and `CONTRIBUTING.md`. AI-assisted work under that policy must remain in `HelaFaye/FEX`.
+
+Do not submit AI-generated code, patches, or derivative contributions created under this fork-local permission to `FEX-Emu/FEX`. The upstream repository has its own independent contribution rules; the fork's policy does not grant an upstream exception. Preserve upstream copyright and license notices and record provenance for imported or adapted code.
+
+## 2. Existing implementation facts
+
+The following were inspected at the fork's starting revision `6fa382e582db374b49bcc3b348fbb125d098c602`:
+
+- `FEXCore/include/FEXCore/Utils/Telemetry.h` defines the current `FEXCore::Telemetry` counter interface. It stores a fixed array of atomic 64-bit counters and exposes set/or/increment helpers.
+- `FEXCore/Source/Utils/Telemetry.cpp` initializes the telemetry directory and writes named scalar values to an application `.telem` file on shutdown. `DisableTelemetry` and `FEX_DISABLE_TELEMETRY` provide existing disable controls.
+- `FEXCore/Source/Interface/IR/PassManager.{h,cpp}` has a pass manager with named passes and a default pipeline. The default pipeline currently adds x87 stack optimization, dead flag calculation elimination, and register allocation (plus assertion-only validation).
+- `FEXCore/Source/Interface/IR/IR.json` has explicit guest memory operations. Relevant families include:
+  - `LoadMem`, `StoreMem`, `LoadMemPair`, `StoreMemPair`, `LoadMemTSO`, and `StoreMemTSO`;
+  - masked vector load/store, gather loads, vector-element loads/stores, and the x87 SVE predicate-specialized load/store operations;
+  - `MemCpy` and `MemSet` for repeated x86 string operations;
+  - non-temporal vector loads/stores, `Pop` / `PopTwo`, atomics (CAS, pair CAS, swap and fetch operations), cache-line operations, and prefetch.
+- `FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp` lowers many of these IR operations into native AArch64 instructions. Its address helpers include `GenerateMemOperand` and `ApplyMemOperand`. Scalar, pair, TSO, masked/gather, vector, repeated-string, and special memory operations have distinct lowering paths.
+- `FEXCore/Source/Interface/Core/JIT/MiscOps.cpp` demonstrates runtime helper calls from generated code. For example, `Print` pushes dynamic registers, spills static registers, performs an indirect call, then restores state. This is evidence of an available pattern, not proof that a per-access callback is cheap or safe in every memory-op lowering.
+- `FEXCore/Source/Interface/Core/JIT/JIT.cpp` includes the current telemetry header and tracks guest-opcode metadata through `GuestOpcode` operations and `DebugData`.
+
+The current `.telem` counter file is not the shared access-profile format used by the repack/profile work. It must not be silently redefined as that format.
+
+## 3. Goals and non-goals
+
+### Goals
+
+1. Observe guest x86/x86-64 memory operations executed by FEX's AArch64 backend.
+2. Preserve guest virtual/effective addresses, direction, access width, operation class, and (where reliably available) guest instruction address.
+3. Provide run-scoped opt-in collection with a low-overhead disabled path.
+4. Separate complete operation accounting from sampled observations and explicitly report coverage and dropped events.
+5. Keep the collector behind an adapter so a future exporter can feed the shared, backend-neutral access-profile schema without making FEX depend on `vicerpf` or `repack.upload`.
+6. Preserve guest-visible architectural behavior, fault handling, ordering, and register state.
+
+### Non-goals
+
+- Reporting host physical addresses, physical DRAM transactions, cache hits/misses, or storage I/O.
+- Treating each IR node as exactly one hardware memory transaction.
+- Replacing QEMU TCG plugin instrumentation. QEMU remains a separately useful backend and test/reference source.
+- Implementing Windows-native collection. That work is owned separately.
+- Automatically mapping an access profile to an archive, warming data, prefetching, or repacking.
+
+## 4. Proposed architecture
+
+Use four layers:
+
+1. **FEX execution adapter:** hooks the AArch64 JIT memory-operation lowering and reports guest access events.
+2. **Per-emulated-thread collector:** accepts fixed-size events into a bounded, preallocated buffer or per-thread aggregate table. The execution hot path must not allocate, block on a mutex, perform filesystem I/O, or format strings.
+3. **Run/session aggregator:** drains thread buffers outside translated guest execution, merges counters/ranges, and accounts for overflow/dropped events.
+4. **Exporter adapter:** converts FEX events to the shared profile schema. Exporting must be separate from collection and must not change FEX's current `.telem` compatibility semantics.
+
+The event contract should include at least:
+
+- run/session ID and emulated-thread ID;
+- backend = `fex-aarch64-jit`;
+- host ISA = AArch64 and guest ISA = x86 or x86-64;
+- address space = guest virtual/effective address (never host pointer);
+- operation direction = read, write, read-write/atomic, or prefetch;
+- guest address, byte width or lane/range description;
+- operation class (scalar, pair, vector, masked, gather, repeated-string, atomic, cache-maintenance);
+- guest RIP when the frontend/IR provenance can provide it reliably;
+- precision and success/fault semantics;
+- collection mode, coverage flags, and dropped-event counters.
+
+Do not emit host pointers, register contents, loaded values, or application data in the profile by default.
+
+## 5. Instrumentation placement
+
+### Recommended first implementation point
+
+Prototype the instrumentation in the AArch64 JIT's memory-operation code-generation handlers, not by rewriting arbitrary memory operations in a generic IR optimization pass.
+
+Reasons:
+
+- The `DEF_OP(...)` handlers in `MemoryOps.cpp` already know the access width and operation family.
+- The backend can calculate or materialize the effective guest address adjacent to the actual generated access.
+- Instrumentation can be placed after the guest access to record a completed operation. If the guest access faults before the post-access hook, no success event is emitted.
+- A generic pass that injects side-effecting IR needs careful ordering relative to optimization and register allocation and would still need a backend runtime-call implementation.
+
+A prototype should reuse the JIT's established state-preservation and indirect-call conventions, but must measure their cost. Do not add a helper call to every guest memory operation by default. The feature must be run-scoped and opt-in.
+
+### Address correctness
+
+The callback must receive the guest effective/linear address represented by the IR operands, not the host pointer or the mapped host base plus guest offset. Address formation must account for the IR base, offset, offset type, scaling, and any segment semantics already applied by the frontend.
+
+The implementation must inspect each lowering's exact address-generation sequence before reusing a temporary register or computing an address for telemetry. Do not infer correctness merely from the presence of `Op->Addr`: some operations have an additional offset, lane index, or per-iteration address.
+
+### Success and fault semantics
+
+Prefer post-access emission for a completed guest-operation event. An event emitted before the actual load/store represents an attempted access and must use a different event status.
+
+For a lowering that expands one IR operation into multiple host memory instructions, define the event's atomicity/granularity explicitly. A single callback after all sub-accesses means “the IR-level operation completed”; it does not claim that each sub-access was individually observed. If partial completion is guest-visible or required for fault analysis, instrument the sub-accesses separately and report their order/partial status.
+
+Callbacks must not swallow, reorder, or change guest faults. The fault/signal path must not be made dependent on a collector lock, allocation, or filesystem operation.
+
+## 6. Coverage plan
+
+Implement coverage in deliberate stages. Each stage must publish an explicit supported/unsupported capability list.
+
+| Stage | Candidate operations | Semantics |
+|---|---|---|
+| A — scalar baseline | `LoadMem`, `StoreMem`, `LoadMemTSO`, `StoreMemTSO` | One completed scalar/vector IR operation event, with its declared width. Validate GPR and FPR variants separately. |
+| B — paired and element operations | `LoadMemPair`, `StoreMemPair`, `VLoadVectorElement`, `VStoreVectorElement`, non-temporal vector operations | Pair operations may report one combined range only where the lowering guarantees contiguous access and full completion; otherwise report constituent ranges. |
+| C — masks and gathers | `VLoadVectorMasked`, `VStoreVectorMasked`, `VLoadVectorGatherMasked`, `VLoadVectorGatherMaskedQPS`, x87 SVE predicate-specialized operations | Report active lanes / element addresses. A single min-to-max range is not valid for sparse gathers or masks. |
+| D — repeated and atomic | `MemCpy`, `MemSet`, `Pop`, `PopTwo`, CAS/pair-CAS, atomic swap/fetch operations | Report repeated-string accesses as ranges plus direction/count or individual elements; represent RMW/atomic as read-write operations. Verify each opcode lowering, including helpers/fallbacks. |
+| E — auxiliary semantics | prefetch, cache-line maintenance and other memory-affecting IR operations | Separate these from ordinary loads/stores; don't count prefetch as a completed data read or cache maintenance as a data write. |
+
+`LoadContext` / `StoreContext` and register spill/fill operations access FEX's own CPU/JIT state and are not guest application memory events. They must not be counted as guest memory accesses.
+
+The table is a plan, not a claim that these handlers are currently instrumented.
+
+## 7. Collection modes and performance
+
+Support separate collection modes:
+
+- **Disabled:** default; no per-access callback and no per-access serialization.
+- **Aggregate:** bounded, low-volume aggregate accounting (for example, guest-address buckets and direction/size counts).
+- **Detailed:** bounded event recording with address, operation metadata, and optional RIP provenance.
+
+Detailed mode may incur substantial overhead. It should be measured against a no-telemetry baseline with representative scalar, vector, gather, and memory-copy workloads. A full helper call and register spill around every access is not assumed acceptable for normal use.
+
+Use fixed-capacity per-thread buffers or another demonstrated non-blocking design. On overflow, increment a dropped-event counter and continue guest execution. The collector must never block or fail the guest because telemetry storage is full.
+
+## 8. Required validation
+
+1. **Collector unit tests:** event encoding, bucket/range arithmetic, per-thread separation, bounded-buffer wrap/overflow, dropped-event accounting, and session shutdown/drain races.
+2. **Synthetic guest tests:** known-address loads/stores at each supported width; TSO operations; pair accesses; page-boundary accesses; protected/unmapped pages; read-modify-write; atomics; active/inactive masked lanes; sparse gathers; repeated forward/backward string operations.
+3. **Semantic equivalence:** run every fixture with telemetry disabled and enabled and compare guest-visible registers, memory, exit status, and fault behavior.
+4. **Coverage accounting:** fixtures assert exact counts/ranges for supported cases and assert explicit unsupported coverage flags for excluded cases.
+5. **Performance:** benchmark disabled, aggregate, and detailed modes separately. Report overhead by workload and do not merge an always-on per-access callback without an agreed budget.
+6. **Cross-check:** where practical, compare a small deterministic guest fixture against QEMU TCG plugin memory observations. Differences must be explained by event granularity, faults, masks, or backend coverage—not hidden by rounding.
+7. **CI:** use the existing AArch64-host build/test matrix where available, plus emulator-hosted or QEMU guest fixtures. QEMU is a validation environment as well as an independent collection backend; it is not a substitute for validating FEX's own generated AArch64 code.
+
+No CI fixture should require proprietary game files or upload real user profiles.
+
+## 9. Open engineering questions before runtime implementation
+
+- Identify the exact `CpuStateFrame` / per-thread location that can safely hold a collector pointer and session state without changing guest ABI-visible structures.
+- Verify the JIT's effective guest-address formation for each operation family, including segment bases and 32-bit address-size wrapping.
+- Determine a reliable guest RIP source for each memory op. The existing `GuestOpcode` / `DebugData` mapping is a candidate, but adjacency and exact provenance must be verified before attaching RIP to every event.
+- Choose and benchmark a helper-call ABI that preserves all live GPR/FPR state and interacts correctly with signal delivery and code-cache generation.
+- Establish how code-cache serialization/versioning interacts with telemetry-enabled JIT blocks. Telemetry hooks must not be omitted when loading cached code or duplicated across cache transitions.
+- Decide whether aggregate mode should use per-thread fixed buckets, compact range records, or both.
+- Establish what event granularity the shared profile v2 accepts for vector, repeated, and partial-fault operations.
+
+## 10. Initial implementation recommendation
+
+Do not instrument all operation families in one change.
+
+First build a **scalar-only, opt-in prototype** covering `LoadMem`, `StoreMem`, `LoadMemTSO`, and `StoreMemTSO` for clearly understood scalar cases. Include event buffering, overflow accounting, and a synthetic guest fixture. Keep pair/vector/gather/atomic/repeated-string operations explicitly unsupported in the capability report until their semantics are implemented and tested.
+
+Do not change the current telemetry file format in this prototype. Add a separate event/session/export path, then adapt it to the common profile schema only after the event semantics are stable.
