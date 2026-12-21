@@ -32,15 +32,29 @@ std::vector<std::unique_ptr<MemoryAccessRecorder>> Recorders;
 std::thread DrainThread;
 std::atomic<bool> SessionStarted {};
 std::atomic<bool> StopDrain {};
+std::atomic<bool> PauseRequested {};
+std::atomic<bool> AppendExisting {};
 std::atomic<uint64_t> NextThreadID {1};
+std::atomic<uint64_t> TotalWrittenEvents {};
+std::atomic<uint64_t> TotalOutputLimitDrops {};
+std::atomic<uint64_t> TotalWriteErrors {};
 fextl::string SpoolPath;
 
+void StartDrainThread(bool Append) {
+  AppendExisting.store(Append, std::memory_order_release);
+  PauseRequested.store(false, std::memory_order_release);
+  StopDrain.store(false, std::memory_order_release);
+  DrainThread = std::thread(DrainMemoryAccessEvents, nullptr);
+}
+
 void* DrainMemoryAccessEvents(void*) {
-  FEXCore::File::File Output(SpoolPath.c_str(),
-                             FEXCore::File::FileModes::WRITE | FEXCore::File::FileModes::CREATE |
-                               FEXCore::File::FileModes::TRUNCATE);
+  auto Modes = FEXCore::File::FileModes::WRITE | FEXCore::File::FileModes::CREATE;
+  if (!AppendExisting.load(std::memory_order_acquire)) {
+    Modes = Modes | FEXCore::File::FileModes::TRUNCATE;
+  }
+  FEXCore::File::File Output(SpoolPath.c_str(), Modes);
   bool OutputAvailable = Output.IsValid();
-  uint64_t OutputBytes {};
+  uint64_t OutputBytes = OutputAvailable ? std::max<ssize_t>(0, Output.Size()) : 0;
   uint64_t WrittenEvents {};
   uint64_t OutputLimitDrops {};
   uint64_t WriteErrors {};
@@ -52,7 +66,7 @@ void* DrainMemoryAccessEvents(void*) {
     "\"event_semantics\":\"completed_ir_memory_operation\","
     "\"coverage\":\"scalar_gpr_load_store_1_2_4_8_bytes_only\"}\n";
 
-  if (OutputAvailable) {
+  if (OutputAvailable && !AppendExisting.load(std::memory_order_acquire)) {
     const auto Written = Output.Write(Header, sizeof(Header) - 1);
     OutputAvailable = Written == static_cast<ssize_t>(sizeof(Header) - 1);
     if (OutputAvailable) {
@@ -60,6 +74,9 @@ void* DrainMemoryAccessEvents(void*) {
     } else {
       ++WriteErrors;
     }
+  } else if (OutputAvailable && Output.Seek(0, FEXCore::File::SeekOp::END) < 0) {
+    OutputAvailable = false;
+    ++WriteErrors;
   }
 
   std::array<char, OUTPUT_BUFFER_SIZE> Batch {};
@@ -157,25 +174,34 @@ void* DrainMemoryAccessEvents(void*) {
     }
   }
 
-  if (OutputAvailable) {
+  TotalWrittenEvents.fetch_add(WrittenEvents, std::memory_order_relaxed);
+  TotalOutputLimitDrops.fetch_add(OutputLimitDrops, std::memory_order_relaxed);
+  TotalWriteErrors.fetch_add(WriteErrors, std::memory_order_relaxed);
+
+  if (OutputAvailable && !PauseRequested.load(std::memory_order_acquire)) {
+    const auto AllWrittenEvents = TotalWrittenEvents.load(std::memory_order_relaxed);
+    const auto AllOutputLimitDrops = TotalOutputLimitDrops.load(std::memory_order_relaxed);
+    const auto AllWriteErrors = TotalWriteErrors.load(std::memory_order_relaxed);
     char Summary[512] {};
     const int Length = std::snprintf(
       Summary, sizeof(Summary),
       "{\"type\":\"summary\",\"events_written\":%llu,"
       "\"buffer_dropped_events\":%llu,\"output_limit_dropped_events\":%llu,"
       "\"write_errors\":%llu,\"output_truncated\":%s}\n",
-      static_cast<unsigned long long>(WrittenEvents),
+      static_cast<unsigned long long>(AllWrittenEvents),
       static_cast<unsigned long long>(BufferDrops),
-      static_cast<unsigned long long>(OutputLimitDrops),
-      static_cast<unsigned long long>(WriteErrors),
-      OutputLimitDrops == 0 ? "false" : "true");
+      static_cast<unsigned long long>(AllOutputLimitDrops),
+      static_cast<unsigned long long>(AllWriteErrors),
+      AllOutputLimitDrops == 0 ? "false" : "true");
 
     if (Length > 0 && static_cast<size_t>(Length) < sizeof(Summary)) {
       (void)Output.Write(Summary, static_cast<size_t>(Length));
-      (void)Output.Flush();
     }
   }
 
+  if (OutputAvailable) {
+    (void)Output.Flush();
+  }
   return nullptr;
 }
 } // namespace
@@ -190,7 +216,42 @@ void InitializeMemoryAccessTelemetry() {
   const auto Stamp = std::chrono::steady_clock::now().time_since_epoch().count();
   SpoolPath = Config::GetTelemetryDirectory() + fextl::fmt::format("memory-access.{}.tmp", Stamp);
 
-  DrainThread = std::thread(DrainMemoryAccessEvents, nullptr);
+  TotalWrittenEvents.store(0, std::memory_order_relaxed);
+  TotalOutputLimitDrops.store(0, std::memory_order_relaxed);
+  TotalWriteErrors.store(0, std::memory_order_relaxed);
+  StartDrainThread(false);
+}
+
+void PauseMemoryAccessTelemetryForFork() {
+  if (!SessionStarted.load(std::memory_order_acquire) || !DrainThread.joinable()) {
+    return;
+  }
+
+  PauseRequested.store(true, std::memory_order_release);
+  StopDrain.store(true, std::memory_order_release);
+  DrainThread.join();
+}
+
+void ResumeMemoryAccessTelemetryAfterFork() {
+  if (!SessionStarted.load(std::memory_order_acquire) || DrainThread.joinable()) {
+    return;
+  }
+  StartDrainThread(true);
+}
+
+void DisableMemoryAccessTelemetryAfterFork() {
+  if (!SessionStarted.exchange(false, std::memory_order_acq_rel)) {
+    return;
+  }
+
+  // The worker was joined in LockBeforeFork. The child must not write to the
+  // parent's spool file or retain recorders belonging to vanished threads.
+  if (DrainThread.joinable()) {
+    DrainThread.detach();
+  }
+  std::lock_guard Lock(RecorderMutex);
+  Recorders.clear();
+  SpoolPath.clear();
 }
 
 void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName) {
@@ -198,6 +259,7 @@ void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName) {
     return;
   }
 
+  PauseRequested.store(false, std::memory_order_release);
   StopDrain.store(true, std::memory_order_release);
   if (DrainThread.joinable()) {
     DrainThread.join();
