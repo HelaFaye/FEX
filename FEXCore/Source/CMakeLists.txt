@@ -70,6 +70,7 @@ set(SRCS
   Interface/IR/Passes/x87StackOptimizationPass.cpp
   Utils/LongJump.cpp
   Utils/Telemetry.cpp
+  Utils/TelemetryAccess.cpp
   Utils/Threads.cpp
   Utils/WorkQueueThread.cpp
   Utils/Profiler.cpp)
