@@ -96,6 +96,9 @@ private:
   const FEXCore::IR::IRListView* IR {};
   uint64_t Entry {};
   CPUBackend::CompiledCode CodeData {};
+  bool MemoryAccessTelemetryEnabled {};
+  uint64_t CurrentGuestRIP {};
+  bool CurrentGuestRIPValid {};
 
   fextl::vector<ARMEmitter::BiDirectionalLabel> JumpTargets;
 
@@ -344,6 +347,9 @@ private:
   [[nodiscard]]
   ARMEmitter::Register ApplyMemOperand(IR::OpSize AccessSize, ARMEmitter::Register Base, ARMEmitter::Register Tmp,
                                        IR::OrderedNodeWrapper Offset, IR::MemOffsetType OffsetType, uint8_t OffsetScale);
+
+  void EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR::OrderedNodeWrapper Offset,
+                                 IR::MemOffsetType OffsetType, uint8_t OffsetScale, IR::OpSize AccessSize, bool IsWrite);
 
   // NOTE: Will use TMP1 as a way to encode immediates that happen to fall outside
   //       the limits of the scalar plus immediate variant of SVE load/stores.
