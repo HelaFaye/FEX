@@ -3,6 +3,7 @@
 #include <FEXCore/Utils/File.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/Telemetry.h>
+#include <FEXCore/Utils/TelemetryAccess.h>
 #include <FEXCore/fextl/fmt.h>
 #include <FEXCore/fextl/string.h>
 #include <FEXHeaderUtils/Filesystem.h>
@@ -40,9 +41,14 @@ const std::array<std::string_view, FEXCore::Telemetry::TelemetryType::TYPE_LAST>
 static bool Enabled {true};
 void Initialize() {
   FEX_CONFIG_OPT(DisableTelemetry, DISABLETELEMETRY);
+  FEX_CONFIG_OPT(EnableMemoryAccessTelemetry, ENABLEMEMORYACCESSTELEMETRY);
   if (DisableTelemetry) {
     Enabled = false;
     return;
+  }
+
+  if (EnableMemoryAccessTelemetry) {
+    InitializeMemoryAccessTelemetry();
   }
 
   const auto& DataDirectory = Config::GetTelemetryDirectory();
@@ -57,6 +63,8 @@ void Shutdown(const fextl::string& ApplicationName) {
   if (!Enabled) {
     return;
   }
+
+  ShutdownMemoryAccessTelemetry(ApplicationName);
 
   auto DataDirectory = Config::GetTelemetryDirectory() + ApplicationName + ".telem";
 
