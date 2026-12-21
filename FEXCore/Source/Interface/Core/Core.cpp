@@ -51,6 +51,7 @@ $end_info$
 #include <FEXCore/Utils/Threads.h>
 #include <FEXCore/Utils/Profiler.h>
 #include <FEXCore/Utils/SHMStats.h>
+#include <FEXCore/Utils/TelemetryAccess.h>
 #include <FEXCore/fextl/fmt.h>
 #include <FEXCore/fextl/memory.h>
 #include <FEXCore/fextl/set.h>
@@ -432,6 +433,10 @@ FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Cor
   // Set up the thread manager state
   Thread->CurrentFrame->Thread = Thread;
 
+  if (Config.EnableMemoryAccessTelemetry() && !Config.DisableTelemetry()) {
+    Thread->AccessRecorder = FEXCore::Telemetry::RegisterMemoryAccessThread(Config.Is64BitMode());
+  }
+
   InitializeCompiler(Thread);
 
   Thread->CurrentFrame->State.DeferredSignalRefCount.Store(0);
@@ -445,6 +450,8 @@ FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Cor
 }
 
 void ContextImpl::DestroyThread(FEXCore::Core::InternalThreadState* Thread) {
+  FEXCore::Telemetry::RetireMemoryAccessThread(Thread->AccessRecorder);
+  Thread->AccessRecorder = nullptr;
   FEXCore::Allocator::VirtualProtect(&Thread->InterruptFaultPage, sizeof(Thread->InterruptFaultPage),
                                      Allocator::ProtectOptions::Read | Allocator::ProtectOptions::Write);
   delete Thread;
