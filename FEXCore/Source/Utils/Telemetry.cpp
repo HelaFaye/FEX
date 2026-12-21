@@ -47,15 +47,17 @@ void Initialize() {
     return;
   }
 
-  if (EnableMemoryAccessTelemetry) {
-    InitializeMemoryAccessTelemetry();
-  }
-
   const auto& DataDirectory = Config::GetTelemetryDirectory();
 
   // Ensure the folder structure is created for our configuration
-  if (!FHU::Filesystem::Exists(DataDirectory) && !FHU::Filesystem::CreateDirectories(DataDirectory)) {
+  const bool DirectoryAvailable = FHU::Filesystem::Exists(DataDirectory) || FHU::Filesystem::CreateDirectories(DataDirectory);
+  if (!DirectoryAvailable) {
     LogMan::Msg::IFmt("Couldn't create telemetry Folder");
+    return;
+  }
+
+  if (EnableMemoryAccessTelemetry) {
+    InitializeMemoryAccessTelemetry();
   }
 }
 
