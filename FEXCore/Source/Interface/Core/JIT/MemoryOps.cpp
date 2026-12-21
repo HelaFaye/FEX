@@ -762,6 +762,8 @@ DEF_OP(LoadMem) {
     case IR::OpSize::i64Bit: ldr(Dst.X(), MemSrc); break;
     default: LOGMAN_MSG_A_FMT("Unhandled LoadMem size: {}", OpSize); break;
     }
+
+    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, false);
   } else {
     const auto Dst = GetVReg(Node);
 
@@ -893,6 +895,10 @@ DEF_OP(LoadMemTSO) {
       // Half-barrier.
       dmb(ARMEmitter::BarrierScope::ISHLD);
     }
+  }
+
+  if (Op->Class == IR::RegClass::GPR) {
+    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, false);
   }
 }
 
@@ -1741,6 +1747,8 @@ DEF_OP(StoreMem) {
     }
     default: LOGMAN_MSG_A_FMT("Unhandled StoreMem size: {}", OpSize); break;
     }
+
+    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, true);
   }
 }
 
@@ -1902,6 +1910,9 @@ DEF_OP(StoreMemTSO) {
     }
     default: LOGMAN_MSG_A_FMT("Unhandled StoreMemTSO size: {}", OpSize); break;
     }
+  }
+  if (Op->Class == IR::RegClass::GPR) {
+    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, true);
   }
 }
 
