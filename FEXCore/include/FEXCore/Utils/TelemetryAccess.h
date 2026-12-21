@@ -6,6 +6,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <memory>
+
+namespace FEXCore::Core {
+struct CpuStateFrame;
+}
 
 namespace FEXCore::Telemetry {
 
@@ -121,5 +126,45 @@ private:
   alignas(64) std::atomic<uint64_t> DroppedEvents {};
   std::array<T, Capacity> Events {};
 };
+
+// Session-owned recorder. The JIT thread is the sole producer; the telemetry
+// worker is the sole consumer. Recorder lifetime extends past guest-thread
+// destruction so queued events can still be drained.
+class MemoryAccessRecorder final {
+public:
+  explicit MemoryAccessRecorder(uint64_t ID, bool Is64BitGuest) noexcept
+    : ThreadID {ID}
+    , Is64BitGuest {Is64BitGuest} {}
+
+private:
+  friend MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest);
+  friend void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept;
+  friend void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t GuestAddress,
+                                 uint32_t SizeAndDirection) noexcept;
+  friend void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName);
+
+  static constexpr size_t EVENT_CAPACITY = 8192;
+  uint64_t ThreadID {};
+  bool Is64BitGuest {};
+  std::atomic<bool> Retired {};
+  SPSCEventBuffer<MemoryAccessEvent, EVENT_CAPACITY> Events;
+};
+
+#ifndef FEX_DISABLE_TELEMETRY
+void InitializeMemoryAccessTelemetry();
+void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName);
+MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest);
+void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept;
+
+// SizeAndDirection: bits 0..7 = access width in bytes; bit 8 = write.
+void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t GuestAddress,
+                        uint32_t SizeAndDirection) noexcept;
+#else
+inline void InitializeMemoryAccessTelemetry() {}
+inline void ShutdownMemoryAccessTelemetry(const fextl::string&) {}
+inline MemoryAccessRecorder* RegisterMemoryAccessThread(bool) { return nullptr; }
+inline void RetireMemoryAccessThread(MemoryAccessRecorder*) noexcept {}
+inline void RecordMemoryAccess(Core::CpuStateFrame*, uint64_t, uint64_t, uint32_t) noexcept {}
+#endif
 
 } // namespace FEXCore::Telemetry
