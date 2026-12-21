@@ -23,9 +23,10 @@ The following were inspected at the fork's starting revision `6fa382e582db374b49
   - masked vector load/store, gather loads, vector-element loads/stores, and the x87 SVE predicate-specialized load/store operations;
   - `MemCpy` and `MemSet` for repeated x86 string operations;
   - non-temporal vector loads/stores, `Pop` / `PopTwo`, atomics (CAS, pair CAS, swap and fetch operations), cache-line operations, and prefetch.
-- `FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp` lowers many of these IR operations into native AArch64 instructions. Its address helpers include `GenerateMemOperand` and `ApplyMemOperand`. Scalar, pair, TSO, masked/gather, vector, repeated-string, and special memory operations have distinct lowering paths.
+- `FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp` lowers many of these IR operations into native AArch64 instructions. Its address helpers include `GenerateMemOperand` and `ApplyMemOperand`. Scalar, pair, TSO, masked/gather, vector, repeated-string, and special memory operations have distinct lowering paths. For example, `LoadMem` forms an `ExtendedMemOperand` from the guest base plus its offset/extension/scale, while `LoadMemTSO` has separate host-feature-dependent lowering paths.
 - `FEXCore/Source/Interface/Core/JIT/MiscOps.cpp` demonstrates runtime helper calls from generated code. For example, `Print` pushes dynamic registers, spills static registers, performs an indirect call, then restores state. This is evidence of an available pattern, not proof that a per-access callback is cheap or safe in every memory-op lowering.
-- `FEXCore/Source/Interface/Core/JIT/JIT.cpp` includes the current telemetry header and tracks guest-opcode metadata through `GuestOpcode` operations and `DebugData`.
+- `FEXCore/include/FEXCore/Core/CoreState.h` defines `CpuStateFrame::Thread`, which already links a generated-code frame to its `InternalThreadState`. This is a plausible route to per-emulated-thread collector state without adding a new guest-visible structure or process-global mutable collector. The same file's `JITPointers` also has a `TelemetryValueAddresses` array for existing counters; its exact current use must be understood before repurposing or extending it.
+- `FEXCore/Source/Interface/Core/JIT/JIT.cpp` includes the current telemetry header and tracks guest-opcode metadata through `GuestOpcode` operations and `DebugData`. The `GuestOpcode` handler records the guest entry offset and corresponding host-code offset; this is a candidate provenance source, but the mapping between a marker and each memory IR op still needs verification.
 
 The current `.telem` counter file is not the shared access-profile format used by the repack/profile work. It must not be silently redefined as that format.
 
@@ -143,7 +144,7 @@ No CI fixture should require proprietary game files or upload real user profiles
 
 ## 9. Open engineering questions before runtime implementation
 
-- Identify the exact `CpuStateFrame` / per-thread location that can safely hold a collector pointer and session state without changing guest ABI-visible structures.
+- Confirm collector ownership, publication, and lifetime through `CpuStateFrame::Thread` / `InternalThreadState`; account for nested host callbacks, guest-thread handoff, thread teardown, and signal/fault re-entry. Do not add collector state to a guest-ABI-visible structure.
 - Verify the JIT's effective guest-address formation for each operation family, including segment bases and 32-bit address-size wrapping.
 - Determine a reliable guest RIP source for each memory op. The existing `GuestOpcode` / `DebugData` mapping is a candidate, but adjacency and exact provenance must be verified before attaching RIP to every event.
 - Choose and benchmark a helper-call ABI that preserves all live GPR/FPR state and interacts correctly with signal delivery and code-cache generation.
@@ -155,6 +156,6 @@ No CI fixture should require proprietary game files or upload real user profiles
 
 Do not instrument all operation families in one change.
 
-First build a **scalar-only, opt-in prototype** covering `LoadMem`, `StoreMem`, `LoadMemTSO`, and `StoreMemTSO` for clearly understood scalar cases. Include event buffering, overflow accounting, and a synthetic guest fixture. Keep pair/vector/gather/atomic/repeated-string operations explicitly unsupported in the capability report until their semantics are implemented and tested.
+First build a **scalar-only, opt-in prototype** covering `LoadMem`, `StoreMem`, `LoadMemTSO`, and `StoreMemTSO` for clearly understood 1-, 2-, 4-, and 8-byte cases. Begin with GPR accesses; add scalar FPR cases only when their emitted access width and ABI handling are covered by tests. Exclude 128-/256-bit vector widths from this first stage. Use `CpuStateFrame::Thread` as the initial per-thread association point for collector state, subject to the re-entry/thread-lifetime review. Include event buffering, overflow accounting, and a synthetic guest fixture. Keep pair/vector/gather/atomic/repeated-string operations explicitly unsupported in the capability report until their semantics are implemented and tested.
 
 Do not change the current telemetry file format in this prototype. Add a separate event/session/export path, then adapt it to the common profile schema only after the event semantics are stable.
