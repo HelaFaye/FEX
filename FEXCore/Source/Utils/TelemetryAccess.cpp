@@ -9,6 +9,7 @@
 
 #include "Utils/Config.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -39,6 +40,8 @@ std::atomic<uint64_t> TotalWrittenEvents {};
 std::atomic<uint64_t> TotalOutputLimitDrops {};
 std::atomic<uint64_t> TotalWriteErrors {};
 fextl::string SpoolPath;
+
+void* DrainMemoryAccessEvents(void*);
 
 void StartDrainThread(bool Append) {
   AppendExisting.store(Append, std::memory_order_release);
@@ -246,9 +249,7 @@ void DisableMemoryAccessTelemetryAfterFork() {
 
   // The worker was joined in LockBeforeFork. The child must not write to the
   // parent's spool file or retain recorders belonging to vanished threads.
-  if (DrainThread.joinable()) {
-    DrainThread.detach();
-  }
+  // PauseMemoryAccessTelemetryForFork joined the worker before fork.
   std::lock_guard Lock(RecorderMutex);
   Recorders.clear();
   SpoolPath.clear();
