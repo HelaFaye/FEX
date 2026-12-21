@@ -650,6 +650,50 @@ ARMEmitter::Register Arm64JITCore::ApplyMemOperand(IR::OpSize AccessSize, ARMEmi
   return Tmp;
 }
 
+void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR::OrderedNodeWrapper Offset,
+                                            IR::MemOffsetType OffsetType, uint8_t OffsetScale, IR::OpSize AccessSize,
+                                            bool IsWrite) {
+  if (!MemoryAccessTelemetryEnabled || !CurrentGuestRIPValid) {
+    return;
+  }
+
+  const auto Size = IR::OpSizeToSize(AccessSize);
+  if (Size != 1 && Size != 2 && Size != 4 && Size != 8) {
+    return;
+  }
+
+  // Materialize the exact guest linear address represented by the IR operands.
+  // This is after the guest access in the caller, so a faulting access never
+  // reaches the recorder. Linux FEX maps the guest virtual address directly.
+  const auto Base = GetReg(Address);
+  const auto EffectiveAddress = ApplyMemOperand(AccessSize, Base, TMP4, Offset, OffsetType, OffsetScale);
+  mov(TMP3, EffectiveAddress);
+
+  const uint32_t SizeAndDirection = static_cast<uint32_t>(Size) | (IsWrite ? (1U << 8) : 0);
+  LoadConstant(ARMEmitter::Size::i32Bit, TMP4, SizeAndDirection);
+
+  // Preserve guest JIT state around the host-side recorder callback.
+  PushDynamicRegs(TMP1);
+  SpillStaticRegs(TMP1);
+
+  mov(TMP1, STATE.R());
+  LoadConstant(ARMEmitter::Size::i64Bit, TMP2, CurrentGuestRIP);
+  if (!TMP_ABIARGS) {
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r2, TMP3);
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r3, TMP4);
+  }
+
+  ldr(ARMEmitter::XReg::x4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.MemoryAccessCallback));
+  if (!CTX->Config.DisableVixlIndirectCalls()) {
+    GenerateIndirectRuntimeCall<void, FEXCore::Core::CpuStateFrame*, uint64_t, uint64_t, uint32_t>(ARMEmitter::Reg::r4);
+  } else {
+    blr(ARMEmitter::Reg::r4);
+  }
+
+  FillStaticRegs();
+  PopDynamicRegs();
+}
+
 ARMEmitter::SVEMemOperand Arm64JITCore::GenerateSVEMemOperand(IR::OpSize AccessSize, ARMEmitter::Register Base, IR::OrderedNodeWrapper Offset,
                                                               IR::MemOffsetType OffsetType, [[maybe_unused]] uint8_t OffsetScale) {
   if (Offset.IsInvalid()) {
