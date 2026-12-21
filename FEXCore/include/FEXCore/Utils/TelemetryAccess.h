@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <FEXCore/fextl/string.h>
 #include <memory>
 
 namespace FEXCore::Core {
