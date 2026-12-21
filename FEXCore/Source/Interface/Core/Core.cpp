@@ -484,7 +484,6 @@ void ContextImpl::UnlockAfterFork(FEXCore::Core::InternalThreadState* LiveThread
 }
 
 void ContextImpl::LockBeforeFork(FEXCore::Core::InternalThreadState* Thread) {
-  FEXCore::Telemetry::PauseMemoryAccessTelemetryForFork();
   CodeInvalidationMutex.lock();
   Allocator::LockBeforeFork(Thread);
   if (Config.StrictInProcessSplitLocks) {
@@ -492,6 +491,9 @@ void ContextImpl::LockBeforeFork(FEXCore::Core::InternalThreadState* Thread) {
   }
 
   DiskCache.LockBeforeFork(Thread);
+  // Stop the telemetry drainer and acquire its recorder registry only after
+  // the core fork locks, preserving the established lock acquisition order.
+  FEXCore::Telemetry::PauseMemoryAccessTelemetryForFork();
 }
 #endif
 
