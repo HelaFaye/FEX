@@ -1,6 +1,6 @@
 # FEX guest memory-access telemetry backend
 
-**Status:** design and implementation plan; runtime instrumentation is not implemented by this document.  
+**Status:** design plus a tested bounded-buffer primitive; JIT runtime instrumentation and session integration are not yet implemented.  
 **Scope:** `HelaFaye/FEX` fork only.  
 **Primary target:** FEX's AArch64 execution backend observing x86/x86-64 guest memory operations.  
 **Out of scope:** native Windows ETW/PEBS/IBS collection, changes to upstream `FEX-Emu/FEX`, and claims that this backend measures physical DRAM or storage traffic.
@@ -18,6 +18,7 @@ The following were inspected at the fork's starting revision `6fa382e582db374b49
 - `FEXCore/include/FEXCore/Utils/Telemetry.h` defines the current `FEXCore::Telemetry` counter interface. It stores a fixed array of atomic 64-bit counters and exposes set/or/increment helpers.
 - `FEXCore/Source/Utils/Telemetry.cpp` initializes the telemetry directory and writes named scalar values to an application `.telem` file on shutdown. `DisableTelemetry` and `FEX_DISABLE_TELEMETRY` provide existing disable controls.
 - `FEXCore/Source/Interface/IR/PassManager.{h,cpp}` has a pass manager with named passes and a default pipeline. The default pipeline currently adds x87 stack optimization, dead flag calculation elimination, and register allocation (plus assertion-only validation).
+- `FEXCore/include/FEXCore/Utils/TelemetryAccess.h` now defines a 24-byte guest memory-access event and a fixed-capacity SPSC buffer. A failed non-blocking push increments the buffer's dropped-event counter. `FEXCore/unittests/APITests/TelemetryAccess.cpp` tests the event metadata, FIFO order, slot reuse, full-buffer overflow, and one-producer/one-consumer concurrency. This primitive is not yet attached to `InternalThreadState` or called by JIT-generated code.
 - `FEXCore/Source/Interface/IR/IR.json` has explicit guest memory operations. Relevant families include:
   - `LoadMem`, `StoreMem`, `LoadMemPair`, `StoreMemPair`, `LoadMemTSO`, and `StoreMemTSO`;
   - masked vector load/store, gather loads, vector-element loads/stores, and the x87 SVE predicate-specialized load/store operations;
@@ -57,7 +58,7 @@ The current `.telem` counter file is not the shared access-profile format used b
 Use four layers:
 
 1. **FEX execution adapter:** hooks the AArch64 JIT memory-operation lowering and reports guest access events.
-2. **Per-emulated-thread collector:** accepts fixed-size events into a bounded, preallocated buffer or per-thread aggregate table. The execution hot path must not allocate, block on a mutex, perform filesystem I/O, or format strings.
+2. **Per-emulated-thread collector:** accepts fixed-size events into the bounded `SPSCEventBuffer<MemoryAccessEvent, Capacity>` primitive or a per-thread aggregate table. The JIT-side producer must never allocate, block, retry a full buffer, perform filesystem I/O, or format strings. The SPSC choice is valid only after confirming that one `InternalThreadState` cannot execute concurrently on multiple host threads and that callbacks cannot re-enter the producer; otherwise use a bounded MPSC design.
 3. **Run/session aggregator:** drains thread buffers outside translated guest execution, merges counters/ranges, and accounts for overflow/dropped events.
 4. **Exporter adapter:** converts FEX events to the shared profile schema. Exporting must be separate from collection and must not change FEX's current `.telem` compatibility semantics.
 
@@ -145,11 +146,11 @@ Support separate collection modes:
 
 Detailed mode may incur substantial overhead. It should be measured against a no-telemetry baseline with representative scalar, vector, gather, and memory-copy workloads. A full helper call and register spill around every access is not assumed acceptable for normal use.
 
-Use fixed-capacity per-thread buffers or another demonstrated non-blocking design. On overflow, increment a dropped-event counter and continue guest execution. The collector must never block or fail the guest because telemetry storage is full.
+Use fixed-capacity per-thread buffers or another demonstrated non-blocking design. The initial `SPSCEventBuffer` is bounded and non-blocking; a full `TryPush` increments the dropped-event counter and returns immediately. The JIT producer must not spin/retry, because that would turn dropped events into unbounded hot-path work. Before use, prove its single-producer/single-consumer ownership assumptions. On overflow, continue guest execution; the collector must never block or fail the guest because telemetry storage is full.
 
 ## 8. Required validation
 
-1. **Collector unit tests:** event encoding, bucket/range arithmetic, per-thread separation, bounded-buffer wrap/overflow, dropped-event accounting, and session shutdown/drain races.
+1. **Collector unit tests:** the initial Catch2 test covers event metadata, FIFO behavior, slot reuse, overflow accounting, and SPSC concurrency. Extend coverage with per-thread separation, range aggregation, and session shutdown/drain races.
 2. **Synthetic guest tests:** known-address loads/stores at each supported width; TSO operations; pair accesses; page-boundary accesses; protected/unmapped pages; read-modify-write; atomics; active/inactive masked lanes; sparse gathers; repeated forward/backward string operations.
 3. **Semantic equivalence:** run every fixture with telemetry disabled and enabled and compare guest-visible registers, memory, exit status, and fault behavior.
 4. **Coverage accounting:** fixtures assert exact counts/ranges for supported cases and assert explicit unsupported coverage flags for excluded cases.
