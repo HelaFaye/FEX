@@ -104,8 +104,8 @@ public:
   // This is an approximate snapshot when producer and consumer are active.
   [[nodiscard]]
   size_t GetSizeApproximate() const noexcept {
-    const auto Write = WriteIndex.load(std::memory_order_acquire);
     const auto Read = ReadIndex.load(std::memory_order_acquire);
+    const auto Write = WriteIndex.load(std::memory_order_acquire);
     const auto Size = Write - Read;
     return Size > Capacity ? Capacity : static_cast<size_t>(Size);
   }
