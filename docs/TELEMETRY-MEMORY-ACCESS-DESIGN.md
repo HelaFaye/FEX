@@ -91,9 +91,11 @@ A prototype should reuse the JIT's established state-preservation and indirect-c
 
 ### Address correctness
 
-The callback must receive the guest effective/linear address represented by the IR operands, not the host pointer or the mapped host base plus guest offset. Address formation must account for the IR base, offset, offset type, scaling, and any segment semantics already applied by the frontend.
+The callback must receive the guest linear/effective address represented by the IR operands, not a host pointer or host mapping base. FEX's `AddressMode` contains base, index, displacement, scale, segment and guest address size. `LoadEffectiveAddress` applies base/displacement/index calculation, wraps/truncates to `AddrSize` where needed (including 16-bit address-size cases), and appends the segment base after that calculation. Preserve this precise order; do not mask the final address after adding the segment base.
 
-The implementation must inspect each lowering's exact address-generation sequence before reusing a temporary register or computing an address for telemetry. Do not infer correctness merely from the presence of `Op->Addr`: some operations have an additional offset, lane index, or per-iteration address.
+The JIT memory IR may have an additional offset SSA value with `SXTX`, `UXTW`, or `SXTW` extension and a scale. For initial scalar instrumentation, the reported address is the resulting guest address after applying that offset exactly as `GenerateMemOperand` / `ApplyMemOperand` would. It is not sufficient to record `Op->Addr` alone when the offset is non-invalid. Pair, gather, masked, vector, repeated-string and atomic operations need their own address/lane/range semantics.
+
+Inspect each lowering's exact address-generation sequence before reusing a temporary register or computing an address for telemetry. Do not infer correctness merely from the presence of `Op->Addr`: some operations have an additional offset, lane index, or per-iteration address. Custom IR handlers also need explicit marker/address provenance before being included in coverage.
 
 ### Success and fault semantics
 
