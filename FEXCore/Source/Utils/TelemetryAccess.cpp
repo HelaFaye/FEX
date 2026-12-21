@@ -4,6 +4,7 @@
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/Utils/File.h>
 #include <FEXCore/Utils/TelemetryAccess.h>
+#include <FEXCore/fextl/fmt.h>
 #include <FEXHeaderUtils/Filesystem.h>
 
 #include "Utils/Config.h"
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
