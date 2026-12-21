@@ -145,6 +145,10 @@ public:
     return Events.GetDroppedEvents();
   }
 
+  [[nodiscard]] size_t GetPendingEventsApproximate() const noexcept {
+    return Events.GetSizeApproximate();
+  }
+
   [[nodiscard]] uint64_t GetThreadID() const noexcept {
     return ThreadID;
   }
