@@ -174,6 +174,9 @@ private:
 #ifndef FEX_DISABLE_TELEMETRY
 void InitializeMemoryAccessTelemetry();
 void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName);
+void PauseMemoryAccessTelemetryForFork();
+void ResumeMemoryAccessTelemetryAfterFork();
+void DisableMemoryAccessTelemetryAfterFork();
 MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest);
 void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept;
 
@@ -183,6 +186,9 @@ void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t 
 #else
 inline void InitializeMemoryAccessTelemetry() {}
 inline void ShutdownMemoryAccessTelemetry(const fextl::string&) {}
+inline void PauseMemoryAccessTelemetryForFork() {}
+inline void ResumeMemoryAccessTelemetryAfterFork() {}
+inline void DisableMemoryAccessTelemetryAfterFork() {}
 inline MemoryAccessRecorder* RegisterMemoryAccessThread(bool) { return nullptr; }
 inline void RetireMemoryAccessThread(MemoryAccessRecorder*) noexcept {}
 inline void RecordMemoryAccess(Core::CpuStateFrame*, uint64_t, uint64_t, uint32_t) noexcept {}
