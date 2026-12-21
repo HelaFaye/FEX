@@ -464,6 +464,8 @@ void ContextImpl::UnlockAfterFork(FEXCore::Core::InternalThreadState* LiveThread
 
   Profiler::PostForkAction(Child);
   if (Child) {
+    LiveThread->AccessRecorder = nullptr;
+    FEXCore::Telemetry::DisableMemoryAccessTelemetryAfterFork();
     if (CodeMapWriter) {
       CodeMapWriter->ResetAfterFork();
     }
@@ -477,10 +479,12 @@ void ContextImpl::UnlockAfterFork(FEXCore::Core::InternalThreadState* LiveThread
     if (Config.StrictInProcessSplitLocks) {
       FEXCore::Utils::SpinWaitLock::unlock(&StrictSplitLockMutex);
     }
+    FEXCore::Telemetry::ResumeMemoryAccessTelemetryAfterFork();
   }
 }
 
 void ContextImpl::LockBeforeFork(FEXCore::Core::InternalThreadState* Thread) {
+  FEXCore::Telemetry::PauseMemoryAccessTelemetryForFork();
   CodeInvalidationMutex.lock();
   Allocator::LockBeforeFork(Thread);
   if (Config.StrictInProcessSplitLocks) {
