@@ -685,7 +685,7 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR:
   }
 
   ldr(ARMEmitter::XReg::x4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.MemoryAccessCallback));
-  if (!CTX->Config.DisableVixlIndirectCalls()) {
+  if (!CTX->Config.DisableVixlIndirectCalls) {
     GenerateIndirectRuntimeCall<void, FEXCore::Core::CpuStateFrame*, uint64_t, uint64_t, uint32_t>(ARMEmitter::Reg::r4);
   } else {
     blr(ARMEmitter::Reg::r4);
