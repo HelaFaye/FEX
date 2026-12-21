@@ -653,7 +653,7 @@ ARMEmitter::Register Arm64JITCore::ApplyMemOperand(IR::OpSize AccessSize, ARMEmi
 void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR::OrderedNodeWrapper Offset,
                                             IR::MemOffsetType OffsetType, uint8_t OffsetScale, IR::OpSize AccessSize,
                                             bool IsWrite) {
-  if (!MemoryAccessTelemetryEnabled || !CurrentGuestRIPValid) {
+  if (!MemoryAccessTelemetryEnabled) {
     return;
   }
 
@@ -669,7 +669,8 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR:
   const auto EffectiveAddress = ApplyMemOperand(AccessSize, Base, TMP4, Offset, OffsetType, OffsetScale);
   mov(TMP3, EffectiveAddress);
 
-  const uint32_t SizeAndDirection = static_cast<uint32_t>(Size) | (IsWrite ? (1U << 8) : 0);
+  const uint32_t SizeAndDirection = static_cast<uint32_t>(Size) | (IsWrite ? (1U << 8) : 0) |
+                                    (CurrentGuestRIPValid ? (1U << 9) : 0);
   LoadConstant(ARMEmitter::Size::i32Bit, TMP4, SizeAndDirection);
 
   // Preserve guest JIT state around the host-side recorder callback.
@@ -677,7 +678,7 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR:
   SpillStaticRegs(TMP1);
 
   mov(TMP1, STATE.R());
-  LoadConstant(ARMEmitter::Size::i64Bit, TMP2, CurrentGuestRIP);
+  LoadConstant(ARMEmitter::Size::i64Bit, TMP2, CurrentGuestRIPValid ? CurrentGuestRIP : 0);
   if (!TMP_ABIARGS) {
     mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r2, TMP3);
     mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r3, TMP4);
