@@ -37,8 +37,10 @@ std::atomic<bool> PauseRequested {};
 std::atomic<bool> AppendExisting {};
 std::atomic<uint64_t> NextThreadID {1};
 std::atomic<uint64_t> TotalWrittenEvents {};
+std::atomic<uint64_t> TotalMissingGuestRIPEvents {};
 std::atomic<uint64_t> TotalOutputLimitDrops {};
 std::atomic<uint64_t> TotalWriteErrors {};
+bool RecorderRegistryLockedForFork {};
 fextl::string SpoolPath;
 
 void* DrainMemoryAccessEvents(void*);
@@ -85,10 +87,12 @@ void* DrainMemoryAccessEvents(void*) {
 
   std::array<char, OUTPUT_BUFFER_SIZE> Batch {};
   size_t BatchUsed {};
+  uint64_t BatchEvents {};
 
   auto FlushBatch = [&] {
     if (BatchUsed == 0 || !OutputAvailable) {
       BatchUsed = 0;
+      BatchEvents = 0;
       return;
     }
 
@@ -98,8 +102,10 @@ void* DrainMemoryAccessEvents(void*) {
       ++WriteErrors;
     } else {
       OutputBytes += Written;
+      WrittenEvents += BatchEvents;
     }
     BatchUsed = 0;
+    BatchEvents = 0;
   };
 
   while (true) {
@@ -158,7 +164,7 @@ void* DrainMemoryAccessEvents(void*) {
 
           std::memcpy(Batch.data() + BatchUsed, Line, LineLength);
           BatchUsed += LineLength;
-          ++WrittenEvents;
+          ++BatchEvents;
         }
 
         PendingEvents |= Recorder->GetPendingEventsApproximate() != 0;
@@ -188,11 +194,13 @@ void* DrainMemoryAccessEvents(void*) {
   }
 
   TotalWrittenEvents.fetch_add(WrittenEvents, std::memory_order_relaxed);
+  TotalMissingGuestRIPEvents.fetch_add(MissingGuestRIPEvents, std::memory_order_relaxed);
   TotalOutputLimitDrops.fetch_add(OutputLimitDrops, std::memory_order_relaxed);
   TotalWriteErrors.fetch_add(WriteErrors, std::memory_order_relaxed);
 
   if (OutputAvailable && !PauseRequested.load(std::memory_order_acquire)) {
     const auto AllWrittenEvents = TotalWrittenEvents.load(std::memory_order_relaxed);
+    const auto AllMissingGuestRIPEvents = TotalMissingGuestRIPEvents.load(std::memory_order_relaxed);
     const auto AllOutputLimitDrops = TotalOutputLimitDrops.load(std::memory_order_relaxed);
     const auto AllWriteErrors = TotalWriteErrors.load(std::memory_order_relaxed);
     char Summary[512] {};
@@ -203,7 +211,7 @@ void* DrainMemoryAccessEvents(void*) {
       "\"write_errors\":%llu,\"output_truncated\":%s}\n",
       static_cast<unsigned long long>(AllWrittenEvents),
       static_cast<unsigned long long>(BufferDrops),
-      static_cast<unsigned long long>(MissingGuestRIPEvents),
+      static_cast<unsigned long long>(AllMissingGuestRIPEvents),
       static_cast<unsigned long long>(AllOutputLimitDrops),
       static_cast<unsigned long long>(AllWriteErrors),
       AllOutputLimitDrops == 0 ? "false" : "true");
@@ -231,26 +239,41 @@ void InitializeMemoryAccessTelemetry() {
   SpoolPath = Config::GetTelemetryDirectory() + fextl::fmt::format("memory-access.{}.tmp", Stamp);
 
   TotalWrittenEvents.store(0, std::memory_order_relaxed);
+  TotalMissingGuestRIPEvents.store(0, std::memory_order_relaxed);
   TotalOutputLimitDrops.store(0, std::memory_order_relaxed);
   TotalWriteErrors.store(0, std::memory_order_relaxed);
   StartDrainThread(false);
 }
 
 void PauseMemoryAccessTelemetryForFork() {
-  if (!SessionStarted.load(std::memory_order_acquire) || !DrainThread.joinable()) {
+  if (!SessionStarted.load(std::memory_order_acquire) || RecorderRegistryLockedForFork) {
     return;
   }
 
   PauseRequested.store(true, std::memory_order_release);
   StopDrain.store(true, std::memory_order_release);
-  DrainThread.join();
+  if (DrainThread.joinable()) {
+    DrainThread.join();
+  }
+
+  // Hold the registry lock across fork so the child cannot inherit it in a
+  // locked state owned by a vanished worker or guest-thread creator.
+  RecorderMutex.lock();
+  RecorderRegistryLockedForFork = true;
 }
 
 void ResumeMemoryAccessTelemetryAfterFork() {
-  if (!SessionStarted.load(std::memory_order_acquire) || DrainThread.joinable()) {
+  if (!SessionStarted.load(std::memory_order_acquire)) {
     return;
   }
-  StartDrainThread(true);
+
+  if (RecorderRegistryLockedForFork) {
+    RecorderRegistryLockedForFork = false;
+    RecorderMutex.unlock();
+  }
+  if (!DrainThread.joinable()) {
+    StartDrainThread(true);
+  }
 }
 
 void DisableMemoryAccessTelemetryAfterFork() {
@@ -258,12 +281,14 @@ void DisableMemoryAccessTelemetryAfterFork() {
     return;
   }
 
-  // The worker was joined in LockBeforeFork. The child must not write to the
-  // parent's spool file or retain recorders belonging to vanished threads.
-  // PauseMemoryAccessTelemetryForFork joined the worker before fork.
-  std::lock_guard Lock(RecorderMutex);
-  Recorders.clear();
-  SpoolPath.clear();
+  // The worker was joined and the registry lock was acquired by the forking
+  // thread before fork. Release it in the child before returning to guest code.
+  if (RecorderRegistryLockedForFork) {
+    Recorders.clear();
+    SpoolPath.clear();
+    RecorderRegistryLockedForFork = false;
+    RecorderMutex.unlock();
+  }
 }
 
 void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName) {
