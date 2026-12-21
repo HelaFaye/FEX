@@ -180,7 +180,7 @@ void DisableMemoryAccessTelemetryAfterFork();
 MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest);
 void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept;
 
-// SizeAndDirection: bits 0..7 = access width in bytes; bit 8 = write.
+// SizeAndDirection: bits 0..7 = access width in bytes; bit 8 = write; bit 9 = guest RIP valid.
 void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t GuestAddress,
                         uint32_t SizeAndDirection) noexcept;
 #else
