@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+#include <FEXCore/Config/Config.h>
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/File.h>
+#include <FEXCore/Utils/TelemetryAccess.h>
+#include <FEXHeaderUtils/Filesystem.h>
+
+#include "Utils/Config.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace FEXCore::Telemetry {
+#ifndef FEX_DISABLE_TELEMETRY
+namespace {
+constexpr uint64_t MAX_OUTPUT_BYTES = 512ULL * 1024 * 1024;
+constexpr size_t OUTPUT_BUFFER_SIZE = 64 * 1024;
+
+std::mutex RecorderMutex;
+std::vector<std::unique_ptr<MemoryAccessRecorder>> Recorders;
+std::thread DrainThread;
+std::atomic<bool> SessionStarted {};
+std::atomic<bool> StopDrain {};
+std::atomic<uint64_t> NextThreadID {1};
+fextl::string SpoolPath;
+
+void* DrainMemoryAccessEvents(void*) {
+  FEXCore::File::File Output(SpoolPath.c_str(),
+                             FEXCore::File::FileModes::WRITE | FEXCore::File::FileModes::CREATE |
+                               FEXCore::File::FileModes::TRUNCATE);
+  bool OutputAvailable = Output.IsValid();
+  uint64_t OutputBytes {};
+  uint64_t WrittenEvents {};
+  uint64_t OutputLimitDrops {};
+  uint64_t WriteErrors {};
+
+  constexpr char Header[] =
+    "{\"type\":\"metadata\",\"schema\":\"fex-memory-access-jsonl-v1\","
+    "\"backend\":\"fex-aarch64-jit\",\"host_isa\":\"aarch64\","
+    "\"guest_isa\":\"per-event\",\"address_space\":\"guest_linear\","
+    "\"event_semantics\":\"completed_ir_memory_operation\","
+    "\"coverage\":\"scalar_gpr_load_store_1_2_4_8_bytes_only\"}\n";
+
+  if (OutputAvailable) {
+    const auto Written = Output.Write(Header, sizeof(Header) - 1);
+    OutputAvailable = Written == static_cast<ssize_t>(sizeof(Header) - 1);
+    if (OutputAvailable) {
+      OutputBytes += Written;
+    } else {
+      ++WriteErrors;
+    }
+  }
+
+  std::array<char, OUTPUT_BUFFER_SIZE> Batch {};
+  size_t BatchUsed {};
+
+  auto FlushBatch = [&] {
+    if (BatchUsed == 0 || !OutputAvailable) {
+      BatchUsed = 0;
+      return;
+    }
+
+    const auto Written = Output.Write(Batch.data(), BatchUsed);
+    if (Written != static_cast<ssize_t>(BatchUsed)) {
+      OutputAvailable = false;
+      ++WriteErrors;
+    } else {
+      OutputBytes += Written;
+    }
+    BatchUsed = 0;
+  };
+
+  while (true) {
+    bool DrainedAny {};
+    bool PendingEvents {};
+
+    {
+      std::lock_guard Lock(RecorderMutex);
+      for (const auto& Recorder : Recorders) {
+        MemoryAccessEvent Event {};
+        while (Recorder->Events.TryPop(Event)) {
+          DrainedAny = true;
+
+          if (!OutputAvailable) {
+            continue;
+          }
+
+          const auto Direction = Event.Direction == MemoryAccessDirection::Write ? "write" : "read";
+          const auto GuestISA = Recorder->Is64BitGuest ? "x86_64" : "x86";
+          char Line[320] {};
+          const int Length = std::snprintf(
+            Line, sizeof(Line),
+            "{\"type\":\"access\",\"thread_id\":%llu,\"guest_isa\":\"%s\","
+            "\"guest_rip\":\"0x%llx\",\"guest_address\":\"0x%llx\","
+            "\"size_bytes\":%u,\"direction\":\"%s\",\"class\":\"scalar\","
+            "\"precision\":\"completed_ir_operation\"}\n",
+            static_cast<unsigned long long>(Recorder->ThreadID), GuestISA,
+            static_cast<unsigned long long>(Event.GuestRIP),
+            static_cast<unsigned long long>(Event.GuestAddress),
+            Event.SizeBytes, Direction);
+
+          if (Length <= 0 || static_cast<size_t>(Length) >= sizeof(Line)) {
+            ++WriteErrors;
+            OutputAvailable = false;
+            continue;
+          }
+
+          const auto LineLength = static_cast<size_t>(Length);
+          if (OutputBytes + BatchUsed + LineLength > MAX_OUTPUT_BYTES - 4096) {
+            ++OutputLimitDrops;
+            continue;
+          }
+
+          if (BatchUsed + LineLength > Batch.size()) {
+            FlushBatch();
+          }
+
+          std::memcpy(Batch.data() + BatchUsed, Line, LineLength);
+          BatchUsed += LineLength;
+          ++WrittenEvents;
+        }
+
+        PendingEvents |= Recorder->Events.GetSizeApproximate() != 0;
+      }
+    }
+
+    if (BatchUsed >= Batch.size() / 2 || (DrainedAny && !PendingEvents) || StopDrain.load(std::memory_order_acquire)) {
+      FlushBatch();
+    }
+
+    if (StopDrain.load(std::memory_order_acquire) && !PendingEvents) {
+      // A final registry pass above drained every event published before shutdown.
+      break;
+    }
+
+    if (!DrainedAny) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+
+  uint64_t BufferDrops {};
+  {
+    std::lock_guard Lock(RecorderMutex);
+    for (const auto& Recorder : Recorders) {
+      BufferDrops += Recorder->Events.GetDroppedEvents();
+    }
+  }
+
+  if (OutputAvailable) {
+    char Summary[512] {};
+    const int Length = std::snprintf(
+      Summary, sizeof(Summary),
+      "{\"type\":\"summary\",\"events_written\":%llu,"
+      "\"buffer_dropped_events\":%llu,\"output_limit_dropped_events\":%llu,"
+      "\"write_errors\":%llu,\"output_truncated\":%s}\n",
+      static_cast<unsigned long long>(WrittenEvents),
+      static_cast<unsigned long long>(BufferDrops),
+      static_cast<unsigned long long>(OutputLimitDrops),
+      static_cast<unsigned long long>(WriteErrors),
+      OutputLimitDrops == 0 ? "false" : "true");
+
+    if (Length > 0 && static_cast<size_t>(Length) < sizeof(Summary)) {
+      (void)Output.Write(Summary, static_cast<size_t>(Length));
+      (void)Output.Flush();
+    }
+  }
+
+  return nullptr;
+}
+} // namespace
+
+void InitializeMemoryAccessTelemetry() {
+  bool Expected = false;
+  if (!SessionStarted.compare_exchange_strong(Expected, true, std::memory_order_acq_rel)) {
+    return;
+  }
+
+  StopDrain.store(false, std::memory_order_release);
+  const auto Stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  SpoolPath = Config::GetTelemetryDirectory() + fextl::fmt::format("memory-access.{}.tmp", Stamp);
+
+  DrainThread = std::thread(DrainMemoryAccessEvents, nullptr);
+}
+
+void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName) {
+  if (!SessionStarted.exchange(false, std::memory_order_acq_rel)) {
+    return;
+  }
+
+  StopDrain.store(true, std::memory_order_release);
+  if (DrainThread.joinable()) {
+    DrainThread.join();
+  }
+
+  const auto DataDirectory = Config::GetTelemetryDirectory();
+  const auto Destination = DataDirectory + ApplicationName + ".memory-access.jsonl";
+  const auto Backup = Destination + ".bck";
+  (void)FHU::Filesystem::RenameFile(Destination, Backup);
+  (void)FHU::Filesystem::RenameFile(SpoolPath, Destination);
+
+  std::lock_guard Lock(RecorderMutex);
+  Recorders.clear();
+  SpoolPath.clear();
+}
+
+MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest) {
+  if (!SessionStarted.load(std::memory_order_acquire)) {
+    return nullptr;
+  }
+
+  auto Recorder = std::make_unique<MemoryAccessRecorder>(NextThreadID.fetch_add(1, std::memory_order_relaxed), Is64BitGuest);
+  auto* RecorderPtr = Recorder.get();
+  std::lock_guard Lock(RecorderMutex);
+  if (!SessionStarted.load(std::memory_order_acquire)) {
+    return nullptr;
+  }
+  Recorders.push_back(std::move(Recorder));
+  return RecorderPtr;
+}
+
+void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept {
+  if (Recorder) {
+    Recorder->Retired.store(true, std::memory_order_release);
+  }
+}
+
+void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t GuestAddress,
+                        uint32_t SizeAndDirection) noexcept {
+  if (!Frame || !Frame->Thread) {
+    return;
+  }
+
+  auto* Recorder = Frame->Thread->AccessRecorder;
+  if (!Recorder) {
+    return;
+  }
+
+  const auto Size = static_cast<uint8_t>(SizeAndDirection & 0xFF);
+  const bool IsWrite = (SizeAndDirection & (1U << 8)) != 0;
+  if (Size != 1 && Size != 2 && Size != 4 && Size != 8) {
+    return;
+  }
+
+  MemoryAccessEvent Event {
+    .GuestRIP = GuestRIP,
+    .GuestAddress = GuestAddress,
+    .SizeBytes = Size,
+    .Direction = IsWrite ? MemoryAccessDirection::Write : MemoryAccessDirection::Read,
+    .Class = MemoryAccessClass::Scalar,
+    .Flags = MEMORY_ACCESS_EVENT_HAS_GUEST_RIP,
+  };
+  (void)Recorder->Events.TryPush(Event);
+}
+#endif
+} // namespace FEXCore::Telemetry
