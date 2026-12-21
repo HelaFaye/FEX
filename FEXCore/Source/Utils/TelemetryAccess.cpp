@@ -59,6 +59,7 @@ void* DrainMemoryAccessEvents(void*) {
   bool OutputAvailable = Output.IsValid();
   uint64_t OutputBytes = OutputAvailable ? std::max<ssize_t>(0, Output.Size()) : 0;
   uint64_t WrittenEvents {};
+  uint64_t MissingGuestRIPEvents {};
   uint64_t OutputLimitDrops {};
   uint64_t WriteErrors {};
 
@@ -118,15 +119,24 @@ void* DrainMemoryAccessEvents(void*) {
 
           const auto Direction = Event.Direction == MemoryAccessDirection::Write ? "write" : "read";
           const auto GuestISA = Recorder->Is64BitGuestISA() ? "x86_64" : "x86";
+          if (!Event.HasGuestRIP()) {
+            ++MissingGuestRIPEvents;
+          }
+          char GuestRIP[32] {};
+          if (Event.HasGuestRIP()) {
+            std::snprintf(GuestRIP, sizeof(GuestRIP), "\"0x%llx\"",
+                          static_cast<unsigned long long>(Event.GuestRIP));
+          } else {
+            std::snprintf(GuestRIP, sizeof(GuestRIP), "null");
+          }
           char Line[320] {};
           const int Length = std::snprintf(
             Line, sizeof(Line),
             "{\"type\":\"access\",\"thread_id\":%llu,\"guest_isa\":\"%s\","
-            "\"guest_rip\":\"0x%llx\",\"guest_address\":\"0x%llx\","
+            "\"guest_rip\":%s,\"guest_address\":\"0x%llx\","
             "\"size_bytes\":%u,\"direction\":\"%s\",\"class\":\"scalar\","
             "\"precision\":\"completed_ir_operation\"}\n",
-            static_cast<unsigned long long>(Recorder->GetThreadID()), GuestISA,
-            static_cast<unsigned long long>(Event.GuestRIP),
+            static_cast<unsigned long long>(Recorder->GetThreadID()), GuestISA, GuestRIP,
             static_cast<unsigned long long>(Event.GuestAddress),
             Event.SizeBytes, Direction);
 
@@ -189,10 +199,11 @@ void* DrainMemoryAccessEvents(void*) {
     const int Length = std::snprintf(
       Summary, sizeof(Summary),
       "{\"type\":\"summary\",\"events_written\":%llu,"
-      "\"buffer_dropped_events\":%llu,\"output_limit_dropped_events\":%llu,"
+      "\"buffer_dropped_events\":%llu,\"missing_guest_rip_events\":%llu,\"output_limit_dropped_events\":%llu,"
       "\"write_errors\":%llu,\"output_truncated\":%s}\n",
       static_cast<unsigned long long>(AllWrittenEvents),
       static_cast<unsigned long long>(BufferDrops),
+      static_cast<unsigned long long>(MissingGuestRIPEvents),
       static_cast<unsigned long long>(AllOutputLimitDrops),
       static_cast<unsigned long long>(AllWriteErrors),
       AllOutputLimitDrops == 0 ? "false" : "true");
@@ -311,6 +322,7 @@ void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t 
 
   const auto Size = static_cast<uint8_t>(SizeAndDirection & 0xFF);
   const bool IsWrite = (SizeAndDirection & (1U << 8)) != 0;
+  const bool HasGuestRIP = (SizeAndDirection & (1U << 9)) != 0;
   if (Size != 1 && Size != 2 && Size != 4 && Size != 8) {
     return;
   }
@@ -321,7 +333,7 @@ void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t 
     .SizeBytes = Size,
     .Direction = IsWrite ? MemoryAccessDirection::Write : MemoryAccessDirection::Read,
     .Class = MemoryAccessClass::Scalar,
-    .Flags = MEMORY_ACCESS_EVENT_HAS_GUEST_RIP,
+    .Flags = HasGuestRIP ? MEMORY_ACCESS_EVENT_HAS_GUEST_RIP : 0,
   };
   (void)Recorder->Events.TryPush(Event);
 }
