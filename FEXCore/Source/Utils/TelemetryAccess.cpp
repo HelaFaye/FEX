@@ -131,7 +131,7 @@ void* DrainMemoryAccessEvents(void*) {
           ++WrittenEvents;
         }
 
-        PendingEvents |= Recorder->Events.GetSizeApproximate() != 0;
+        PendingEvents |= Recorder->GetPendingEventsApproximate() != 0;
       }
     }
 
