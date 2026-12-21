@@ -39,6 +39,10 @@ namespace FEXCore::SHMStats {
 struct ThreadStats;
 };
 
+namespace FEXCore::Telemetry {
+class MemoryAccessRecorder;
+}
+
 namespace FEXCore::Core {
 
 // Special-purpose replacement for std::unique_ptr to allow InternalThreadState to be standard layout.
@@ -113,6 +117,9 @@ struct alignas(FEXCore::Utils::FEX_PAGE_SIZE) InternalThreadState : public FEXCo
 
   // The low address of the call-ret stack allocation (not including guard pages)
   void* CallRetStackBase {};
+
+  // Session-owned, per-emulated-thread recorder. It is retired before this state is destroyed.
+  FEXCore::Telemetry::MemoryAccessRecorder* AccessRecorder {};
 
   uintptr_t JITGuardPage {};
   uint64_t JITGuardOverflowArgument {};
