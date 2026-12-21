@@ -137,6 +137,22 @@ public:
     : ThreadID {ID}
     , Is64BitGuest {Is64BitGuest} {}
 
+  [[nodiscard]] bool TryPopEvent(MemoryAccessEvent& Event) noexcept {
+    return Events.TryPop(Event);
+  }
+
+  [[nodiscard]] uint64_t GetDroppedEvents() const noexcept {
+    return Events.GetDroppedEvents();
+  }
+
+  [[nodiscard]] uint64_t GetThreadID() const noexcept {
+    return ThreadID;
+  }
+
+  [[nodiscard]] bool Is64BitGuestISA() const noexcept {
+    return Is64BitGuest;
+  }
+
 private:
   friend MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest);
   friend void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept;
