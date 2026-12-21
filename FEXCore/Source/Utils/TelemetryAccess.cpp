@@ -89,7 +89,7 @@ void* DrainMemoryAccessEvents(void*) {
       std::lock_guard Lock(RecorderMutex);
       for (const auto& Recorder : Recorders) {
         MemoryAccessEvent Event {};
-        while (Recorder->Events.TryPop(Event)) {
+        while (Recorder->TryPopEvent(Event)) {
           DrainedAny = true;
 
           if (!OutputAvailable) {
@@ -97,7 +97,7 @@ void* DrainMemoryAccessEvents(void*) {
           }
 
           const auto Direction = Event.Direction == MemoryAccessDirection::Write ? "write" : "read";
-          const auto GuestISA = Recorder->Is64BitGuest ? "x86_64" : "x86";
+          const auto GuestISA = Recorder->Is64BitGuestISA() ? "x86_64" : "x86";
           char Line[320] {};
           const int Length = std::snprintf(
             Line, sizeof(Line),
@@ -105,7 +105,7 @@ void* DrainMemoryAccessEvents(void*) {
             "\"guest_rip\":\"0x%llx\",\"guest_address\":\"0x%llx\","
             "\"size_bytes\":%u,\"direction\":\"%s\",\"class\":\"scalar\","
             "\"precision\":\"completed_ir_operation\"}\n",
-            static_cast<unsigned long long>(Recorder->ThreadID), GuestISA,
+            static_cast<unsigned long long>(Recorder->GetThreadID()), GuestISA,
             static_cast<unsigned long long>(Event.GuestRIP),
             static_cast<unsigned long long>(Event.GuestAddress),
             Event.SizeBytes, Direction);
@@ -153,7 +153,7 @@ void* DrainMemoryAccessEvents(void*) {
   {
     std::lock_guard Lock(RecorderMutex);
     for (const auto& Recorder : Recorders) {
-      BufferDrops += Recorder->Events.GetDroppedEvents();
+      BufferDrops += Recorder->GetDroppedEvents();
     }
   }
 
