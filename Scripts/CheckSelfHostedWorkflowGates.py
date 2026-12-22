@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""Ensure unavailable self-hosted FEX runners cannot strand new Actions runs."""
+"""Ensure unavailable self-hosted FEX runners cannot strand new Actions runs.
+
+Fork-local (HelaFaye/FEX) hybrid runner policy:
+- Hybrid jobs pick their runner from a matrix include list. Self-hosted labels
+  appear only in the branch taken when the repository variable
+  FEX_SELF_HOSTED_RUNNERS is 'true', or (build_plus_test only) on a manual run
+  with the orangepi input. The default branch uses GitHub-hosted runners only.
+- code_formatter keeps a job-level gate.
+- The GitHub-hosted VexRock artifact job stays enabled.
+"""
 from pathlib import Path
+import json
 import re
 
 ROOT = Path(__file__).resolve().parent.parent
-GATE = "if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}"
-SELF_HOSTED_JOBS = {
+VAR = "vars.FEX_SELF_HOSTED_RUNNERS == 'true'"
+HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
+HYBRID_JOBS = {
     ".github/workflows/ccpp.yml": "build_plus_test",
-    ".github/workflows/pr-code-format.yml": "code_formatter",
     ".github/workflows/glibc_fault.yml": "glibc_fault_test",
     ".github/workflows/hostrunner.yml": "hostrunner_tests",
     ".github/workflows/instcountci.yml": "instcountci_tests",
@@ -16,15 +26,23 @@ SELF_HOSTED_JOBS = {
     ".github/workflows/vixl_simulator.yml": "vixl_simulator",
     ".github/workflows/wine_dll_artifacts.yml": "wine_dll_artifacts",
 }
+GATED_JOBS = {
+    ".github/workflows/pr-code-format.yml": "code_formatter",
+}
+# The only non-default, non-variable branch allowed: a manual Orange Pi run.
+ORANGEPI = [{"label": "ARMv8.2", "runner": ["self-hosted", "ARMv8.2", "orangepi"]}]
 
 
-def job_block(path: str, job: str) -> str:
-    source = (ROOT / path).read_text(encoding="utf-8")
-    lines = source.splitlines()
+def fail(message):
+    raise SystemExit(f"FAIL: {message}")
+
+
+def job_block(path, job):
+    lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
     try:
         start = lines.index(f"  {job}:")
-    except ValueError as error:
-        raise SystemExit(f"{path}: missing job {job}") from error
+    except ValueError:
+        fail(f"{path}: missing job {job}")
     end = len(lines)
     for index in range(start + 1, len(lines)):
         line = lines[index]
@@ -34,21 +52,53 @@ def job_block(path: str, job: str) -> str:
     return "\n".join(lines[start:end])
 
 
-for workflow, job in SELF_HOSTED_JOBS.items():
+def check_hybrid(path, job):
+    block = job_block(path, job)
+    if not re.search(r"(?m)^    runs-on: \$\{\{ matrix\.runner \}\}$", block):
+        fail(f"{path}: {job} must use runs-on: ${{{{ matrix.runner }}}}")
+    if re.search(r"(?m)^    if: .*" + re.escape(VAR), block):
+        fail(f"{path}: {job} is hybrid; a job-level self-hosted gate would skip its hosted runs")
+    match = re.search(r"(?m)^        include: \$\{\{ fromJSON\((.*)\) \}\}$", block)
+    if not match:
+        fail(f"{path}: {job} must select its matrix with include: ${{{{ fromJSON(...) }}}}")
+    expr = match.group(1)
+    if not expr.startswith(VAR + " && '"):
+        fail(f"{path}: {job}: the self-hosted branch must be selected by {VAR}")
+    branches = [json.loads(s) for s in re.findall(r"'(\[.*?\])'", expr)]
+    if len(branches) < 2:
+        fail(f"{path}: {job}: expected a self-hosted and a hosted matrix")
+    self_hosted, default, extra = branches[0], branches[-1], branches[1:-1]
+    for entry in self_hosted:
+        if not isinstance(entry["runner"], list) or entry["runner"][0] != "self-hosted":
+            fail(f"{path}: {job}: variable branch entry {entry} is not self-hosted")
+    for entry in default:
+        if not isinstance(entry["runner"], str) or entry["runner"] not in HOSTED:
+            fail(f"{path}: {job}: default entry {entry} is not a GitHub-hosted runner")
+    if extra:
+        if job != "build_plus_test" or extra != [ORANGEPI] or "inputs.orangepi && '" not in expr:
+            fail(f"{path}: {job}: unexpected extra runner branch {extra}")
+    if "matrix.arch" in block:
+        fail(f"{path}: {job} still refers to matrix.arch")
+
+
+for workflow, job in HYBRID_JOBS.items():
+    check_hybrid(workflow, job)
+
+for workflow, job in GATED_JOBS.items():
     block = job_block(workflow, job)
-    if "vars.FEX_SELF_HOSTED_RUNNERS == 'true'" not in block:
-        raise SystemExit(f"{workflow}: job {job} is missing the FEX_SELF_HOSTED_RUNNERS gate")
-    if "self-hosted" not in block or not re.search(r"(?m)^    runs-on:", block):
-        raise SystemExit(f"{workflow}: job {job} no longer targets a self-hosted runner")
+    if not re.search(r"(?m)^    if: .*" + re.escape(VAR), block):
+        fail(f"{workflow}: job {job} is missing the FEX_SELF_HOSTED_RUNNERS gate")
 
+# The Orange Pi branch must be reachable only from a manual run.
 ccpp = (ROOT / ".github/workflows/ccpp.yml").read_text(encoding="utf-8")
-try:
-    artifact_block = job_block(".github/workflows/ccpp.yml", "vexrock_armv8_0_artifact")
-except SystemExit:
-    raise
-if "runs-on: ubuntu-24.04-arm" not in artifact_block:
-    raise SystemExit("The VexRock artifact job must remain on GitHub-hosted ARM64.")
-if GATE in artifact_block:
-    raise SystemExit("The GitHub-hosted VexRock artifact job must remain enabled.")
+if "orangepi" in ccpp and "workflow_dispatch:" not in ccpp:
+    fail("ccpp.yml: the orangepi input requires a workflow_dispatch trigger")
 
-print("PASS: all self-hosted FEX jobs are gated; the hosted VexRock ARM64 artifact job remains enabled.")
+artifact_block = job_block(".github/workflows/ccpp.yml", "vexrock_armv8_0_artifact")
+if "runs-on: ubuntu-24.04-arm" not in artifact_block:
+    fail("The VexRock artifact job must remain on GitHub-hosted ARM64.")
+if VAR in artifact_block:
+    fail("The GitHub-hosted VexRock artifact job must remain enabled.")
+
+print("PASS: self-hosted labels only behind FEX_SELF_HOSTED_RUNNERS (or a manual orangepi run); "
+      "default runs use GitHub-hosted runners; the VexRock ARM64 artifact job remains enabled.")

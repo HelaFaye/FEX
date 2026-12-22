@@ -10,6 +10,9 @@ Continue to preserve upstream copyright and license notices, maintain provenance
 
 ## Self-hosted CI runner policy
 
-- Every job that targets a `self-hosted` runner must have a job-level condition requiring `vars.FEX_SELF_HOSTED_RUNNERS == 'true'` (combine it with any existing repository/branch guards). This prevents normal push/PR workflows from queueing indefinitely when this fork has no matching self-hosted runner registered.
-- The `build_plus_test` job in `.github/workflows/ccpp.yml` already follows this rule. Keep the GitHub-hosted `vexrock_armv8_0_artifact` job enabled; it is the supported CI path that produces VexRock's ARMv8.0 runtime artifact.
-- Run `python3 Scripts/CheckSelfHostedWorkflowGates.py` when changing any workflow's runner type, job ID, or self-hosted runner condition.
+This fork has no always-on self-hosted runners. Workflows use a hybrid runner policy:
+- Jobs that upstream runs on `self-hosted` labels pick their runner from a matrix `include` list (`runs-on: ${{ matrix.runner }}`). The default list uses GitHub-hosted `ubuntu-24.04` / `ubuntu-24.04-arm`; the upstream self-hosted labels are used only when the repository variable `FEX_SELF_HOSTED_RUNNERS` is `'true'`. Do not add a job-level `FEX_SELF_HOSTED_RUNNERS` gate to such a job, because it would skip the hosted runs.
+- On GitHub-hosted runners, `.github/workflows/setup-env` installs dependencies (`Scripts/CI_HostedDeps.sh`). Where the upstream RootFS NFS share is absent, it downloads the pinned, xxh3-verified RootFS (`Scripts/CI_HostedRootFS.py`). MinGW jobs install a pinned, SHA-256-verified llvm-mingw (`Scripts/CI_HostedLLVMMingw.sh`). Update a pin only together with its hash.
+- `ccpp.yml` has a manual run (`workflow_dispatch`) whose `orangepi` input sends `build_plus_test` to a self-hosted Orange Pi 5 Plus runner registered with labels `self-hosted, ARMv8.2, orangepi`. Never route pull-request events to it. Provision that runner with the packages in `Scripts/CI_HostedDeps.sh` (or the distribution's equivalents) first.
+- `code_formatter` in `pr-code-format.yml` keeps its job-level gate. Keep the GitHub-hosted `vexrock_armv8_0_artifact` job enabled; it produces VexRock's ARMv8.0 runtime artifact.
+- Run `python3 Scripts/CheckSelfHostedWorkflowGates.py` when changing any workflow's runner type, job ID, matrix or self-hosted condition. CI runs it too.
