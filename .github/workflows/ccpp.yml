@@ -206,9 +206,16 @@ jobs:
 
     - name: Configure CMake
       run: |
+        # The runner image also carries a partial LLVM 17 whose Clang CMake
+        # package lacks its static libraries; use the LLVM that clang is from.
+        LLVM_PREFIX="$(dirname "$(dirname "$(readlink -f "$(command -v clang)")")")"
+        test -f "$LLVM_PREFIX/lib/cmake/clang/ClangConfig.cmake"
+        clang --version | head -n 1
+        echo "LLVM prefix: $LLVM_PREFIX"
         cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
           -DBUILD_FEX_LINUX_TESTS=False -DBUILD_THUNKS=True -DENABLE_CCACHE=False \
-          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic
+          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic \
+          -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" -DClang_DIR="$LLVM_PREFIX/lib/cmake/clang"
 
     - name: Build
       id: build
