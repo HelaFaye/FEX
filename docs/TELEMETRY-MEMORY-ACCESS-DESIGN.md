@@ -1,6 +1,6 @@
 # FEX guest memory-access telemetry backend
 
-**Status:** design plus a tested bounded-buffer primitive; JIT runtime instrumentation and session integration are not yet implemented.  
+**Status:** experimental scalar-GPR runtime prototype implemented: opt-in AArch64 JIT hooks, per-thread bounded SPSC collectors, and a separate JSONL session exporter. Catch2 tests are authored but have not been built or executed; no CI, guest-runtime, semantic-equivalence, or performance qualification is claimed.  
 **Scope:** `HelaFaye/FEX` fork only.  
 **Primary target:** FEX's AArch64 execution backend observing x86/x86-64 guest memory operations.  
 **Out of scope:** native Windows ETW/PEBS/IBS collection, changes to upstream `FEX-Emu/FEX`, and claims that this backend measures physical DRAM or storage traffic.
@@ -16,9 +16,9 @@ Do not submit AI-generated code, patches, or derivative contributions created un
 The following were inspected at the fork's starting revision `6fa382e582db374b49bcc3b348fbb125d098c602`:
 
 - `FEXCore/include/FEXCore/Utils/Telemetry.h` defines the current `FEXCore::Telemetry` counter interface. It stores a fixed array of atomic 64-bit counters and exposes set/or/increment helpers.
-- `FEXCore/Source/Utils/Telemetry.cpp` initializes the telemetry directory and writes named scalar values to an application `.telem` file on shutdown. `DisableTelemetry` and `FEX_DISABLE_TELEMETRY` provide existing disable controls.
+- `FEXCore/Source/Utils/Telemetry.cpp` retains the named scalar `.telem` output and now starts/stops the separate memory-access session through the existing `Telemetry::Initialize()` / `Telemetry::Shutdown()` lifecycle when the opt-in config is enabled. `DisableTelemetry` and `FEX_DISABLE_TELEMETRY` remain respected.
 - `FEXCore/Source/Interface/IR/PassManager.{h,cpp}` has a pass manager with named passes and a default pipeline. The default pipeline currently adds x87 stack optimization, dead flag calculation elimination, and register allocation (plus assertion-only validation).
-- `FEXCore/include/FEXCore/Utils/TelemetryAccess.h` now defines a 24-byte guest memory-access event and a fixed-capacity SPSC buffer. A failed non-blocking push increments the buffer's dropped-event counter. `FEXCore/unittests/APITests/TelemetryAccess.cpp` tests the event metadata, FIFO order, slot reuse, full-buffer overflow, and one-producer/one-consumer concurrency. This primitive is not yet attached to `InternalThreadState` or called by JIT-generated code.
+- `FEXCore/include/FEXCore/Utils/TelemetryAccess.h` defines a 24-byte guest memory-access event, a fixed-capacity SPSC buffer, and a session-owned per-thread recorder. Each recorder has an 8,192-event ring; a failed non-blocking push increments its dropped-event counter. `FEXCore/unittests/APITests/TelemetryAccess.cpp` contains Catch2 tests for event metadata, FIFO order, slot reuse, overflow, and one-producer/one-consumer concurrency. Those tests have not yet been built or run.
 - `FEXCore/Source/Interface/IR/IR.json` has explicit guest memory operations. Relevant families include:
   - `LoadMem`, `StoreMem`, `LoadMemPair`, `StoreMemPair`, `LoadMemTSO`, and `StoreMemTSO`;
   - masked vector load/store, gather loads, vector-element loads/stores, and the x87 SVE predicate-specialized load/store operations;
@@ -28,10 +28,10 @@ The following were inspected at the fork's starting revision `6fa382e582db374b49
 - `FEXCore/Source/Interface/Core/JIT/MiscOps.cpp` demonstrates runtime helper calls from generated code. For example, `Print` pushes dynamic registers, spills static registers, performs an indirect call, then restores state. This is evidence of an available pattern, not proof that a per-access callback is cheap or safe in every memory-op lowering.
 - `FEXCore/include/FEXCore/Core/CoreState.h` defines `CpuStateFrame::Thread`, which already links a generated-code frame to its `InternalThreadState`. This is a plausible route to per-emulated-thread collector state without adding a new guest-visible structure or process-global mutable collector. The same file's `JITPointers` also has a `TelemetryValueAddresses` array for existing counters; `FEXCore/Source/Interface/Core/CPUBackend.cpp` populates it with addresses of the existing global atomic counters. It must not be repurposed as a thread-buffer pointer array without a separate layout/API change.
 - `FEXCore/Source/Interface/Core/Core.cpp` emits `_GuestOpcode(InstAddress - GuestRIP)` before translating each decoded instruction when extended debug info is requested or `CanHaveSideEffects` is true. In `OpcodeDispatcher.h`, `CanHaveSideEffects` returns true for instructions flagged `FLAGS_DEBUG_MEM_ACCESS`, instructions that alter RIP/block control flow, or operands that may address memory (GPR-direct, GPR-indirect, RIP-relative, SIB). This is the key marker-coverage path for data accesses; the first implementation must still add explicit coverage tests for implicit-memory instructions and every supported memory IR family.
-- `FEXCore/Source/Interface/Core/Core.cpp::ContextImpl::CreateThread` allocates an `InternalThreadState`, sets `CurrentFrame->Thread = Thread`, and then initializes the compiler/JIT state. `DestroyThread` restores write access to the interrupt fault page and deletes the thread state. This is the natural create/destroy boundary for allocating and retiring a per-thread recorder, but recorder storage must survive long enough for the session exporter to drain it.
+- `FEXCore/Source/Interface/Core/Core.cpp::ContextImpl::CreateThread` registers a session-owned recorder when memory telemetry is enabled, before compiler/JIT initialization. `DestroyThread` retires the recorder before deleting the thread state; the session retains recorder storage so the exporter can drain queued events after guest-thread exit.
 - The normal Linux guest-thread paths support the SPSC ownership model: `Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp::ThreadHandler` calls `CTX->ExecuteThread(Thread->Thread)` from the newly-created host thread, and the clone execution path likewise calls `ExecuteThread` on the host clone that owns the guest thread state. `ThreadManager::CreateThread` creates a distinct `InternalThreadState` for each guest thread. This is evidence that an individual guest thread is not normally executed concurrently by multiple host threads; the core API must still guard or document the ownership rule for external embedders and any debugger/signal re-entry cases.
-- `Source/Tools/FEXInterpreter/FEXInterpreter.cpp` calls `FEXCore::Telemetry::Initialize()` before guest execution. On its normal exit path it shuts down the Linux emulation thread machinery and destroys the parent guest thread before calling `FEXCore::Telemetry::Shutdown(Program.ProgramName)`. This provides a verified interpreter-level session boundary after guest-thread teardown. FEXCore can also be embedded by other hosts, so the implementation must not assume every consumer runs through `FEXInterpreter`; the core API needs an explicit, well-defined session lifecycle or a context-owned session.
-- `FEXCore/Source/Interface/Core/JIT/MiscOps.cpp` implements `DEF_OP(GuestOpcode)` by recording `GuestEntryOffset` and the current host code offset in `DebugData->GuestOpcodes`. `JIT.cpp::EmitJITCode` traverses each IR code block in emission order and dispatches this marker before following IR ops. It serializes these host-PC/guest-RIP deltas into the JIT block tail. `Core.cpp::RestoreRIPFromHostPC` later uses that table to reconstruct the guest RIP for a host PC. This establishes a well-supported provenance approach: track the most recent `GuestOpcode` marker while emitting code and stamp its guest RIP into telemetry metadata. Validate marker ordering across code blocks, helper expansions, and multi-block guest instructions before relying on it for all event families.
+- `Source/Tools/FEXInterpreter/FEXInterpreter.cpp` calls `FEXCore::Telemetry::Initialize()` before guest execution and `Shutdown(Program.ProgramName)` after Linux emulation thread teardown and parent-thread destruction. The access exporter uses that same process-level lifecycle. Other FEXCore embedders must call the public telemetry initialize/shutdown API themselves; there is no automatic context-owned session.
+- `FEXCore/Source/Interface/Core/JIT/MiscOps.cpp::Op_GuestOpcode` updates the JIT emitter's current guest RIP from `Entry + GuestEntryOffset`; the scalar memory callbacks capture that value when the marker is valid. Marker coverage still requires synthetic instruction tests, especially for implicit-memory instructions, multi-block translations, and helper-expanded operations.
 
 The current `.telem` counter file is not the shared access-profile format used by the repack/profile work. It must not be silently redefined as that format.
 
@@ -67,7 +67,7 @@ Use four layers:
 
 Use the existing telemetry initialization/shutdown path as the first interpreter integration point, but keep access-profile output separate from the `.telem` writer.
 
-- Session initialization occurs before guest threads execute. The session owns a bounded registry of per-thread recorder objects; each `InternalThreadState` holds a non-owning recorder handle associated with `CpuStateFrame::Thread`.
+- Session initialization occurs before guest threads execute. The session owns recorder objects in a registry; each `InternalThreadState` holds a non-owning recorder handle associated with `CpuStateFrame::Thread`. Each ring is fixed-capacity, but the registry itself currently grows with guest-thread creation and has no explicit thread-count cap.
 - Register a recorder during `ContextImpl::CreateThread` and retire it during `DestroyThread`. A retired recorder must remain owned by the session until its events have been drained/exported; freeing it with `InternalThreadState` would lose events from threads that exit before the application.
 - The hot JIT path writes only to its own thread recorder. Registration, retirement, draining, aggregation and file I/O occur outside translated guest execution. Do not use `JITPointers::TelemetryValueAddresses` for recorder handles; it currently points to global atomic counters.
 - In the `FEXInterpreter` path, finalize the access-profile session from the telemetry shutdown path after `SyscallHandler`/thread teardown has completed. Preserve the current `.telem` output and ordering until any lifecycle change has a dedicated regression test.
@@ -92,7 +92,7 @@ Do not emit host pointers, register contents, loaded values, or application data
 
 ## 5. Instrumentation placement
 
-### Recommended first implementation point
+### Implemented first prototype
 
 Prototype the instrumentation in the AArch64 JIT's memory-operation code-generation handlers, not by rewriting arbitrary memory operations in a generic IR optimization pass.
 
@@ -137,15 +137,16 @@ Implement coverage in deliberate stages. Each stage must publish an explicit sup
 
 `LoadContext` / `StoreContext` and register spill/fill operations access FEX's own CPU/JIT state and are not guest application memory events. They must not be counted as guest memory accesses.
 
-The table is a plan, not a claim that these handlers are currently instrumented.
+Stage A is partially implemented for GPR scalar operations only. Stages B–E remain planned and are not represented in the current capability report.
 
 ## 7. Collection modes and performance
 
-Support separate collection modes:
+The current implementation supports two modes:
 
-- **Disabled:** default; no per-access callback and no per-access serialization.
-- **Aggregate:** bounded, low-volume aggregate accounting (for example, guest-address buckets and direction/size counts).
-- **Detailed:** bounded event recording with address, operation metadata, and optional RIP provenance.
+- **Disabled:** default; no per-access callback or per-access serialization.
+- **Detailed:** one bounded event per supported completed scalar GPR IR operation, including guest address, width, direction, thread ID, and guest RIP when marker provenance is valid.
+
+Aggregate counters/buckets and hardware sampling are not implemented in this FEX adapter.
 
 Detailed mode may incur substantial overhead. It should be measured against a no-telemetry baseline with representative scalar, vector, gather, and memory-copy workloads. A full helper call and register spill around every access is not assumed acceptable for normal use.
 
@@ -153,7 +154,7 @@ Use fixed-capacity per-thread buffers or another demonstrated non-blocking desig
 
 ## 8. Required validation
 
-1. **Collector unit tests:** the initial Catch2 test covers event metadata, FIFO behavior, slot reuse, overflow accounting, and SPSC concurrency. Extend coverage with per-thread separation, range aggregation, and session shutdown/drain races.
+1. **Collector unit tests:** Catch2 tests have been added for event metadata, FIFO behavior, slot reuse, overflow accounting, and SPSC concurrency, but they have not yet been built or run. Add tests for session startup/shutdown, thread retirement, fork pause/resume, output caps, write failures, and per-thread isolation.
 2. **Synthetic guest tests:** known-address loads/stores at each supported width; TSO operations; pair accesses; page-boundary accesses; protected/unmapped pages; read-modify-write; atomics; active/inactive masked lanes; sparse gathers; repeated forward/backward string operations.
 3. **Semantic equivalence:** run every fixture with telemetry disabled and enabled and compare guest-visible registers, memory, exit status, and fault behavior.
 4. **Coverage accounting:** fixtures assert exact counts/ranges for supported cases and assert explicit unsupported coverage flags for excluded cases.
@@ -163,7 +164,7 @@ Use fixed-capacity per-thread buffers or another demonstrated non-blocking desig
 
 No CI fixture should require proprietary game files or upload real user profiles.
 
-## 9. Open engineering questions before runtime implementation
+## 9. Open validation and engineering questions
 
 - Decide whether session ownership belongs to `ContextImpl` or an explicit process-level telemetry session for FEXCore embedders. Prove that a recorder cannot outlive its session and that retired-thread buffers remain exportable after `InternalThreadState` destruction.
 - Confirm collector publication and lifetime through `CpuStateFrame::Thread` / `InternalThreadState`; account for nested host callbacks, guest-thread handoff, thread teardown, signal/fault re-entry, fork, and abnormal process shutdown. Do not add collector state to a guest-ABI-visible structure.
@@ -174,10 +175,12 @@ No CI fixture should require proprietary game files or upload real user profiles
 - Decide whether aggregate mode should use per-thread fixed buckets, compact range records, or both.
 - Establish what event granularity the shared profile v2 accepts for vector, repeated, and partial-fault operations.
 
-## 10. Initial implementation recommendation
+## 10. Implemented scope and next stages
 
-Do not instrument all operation families in one change.
+The current prototype is opt-in and default-off through `EnableMemoryAccessTelemetry`. It instruments only GPR-class `LoadMem`, `StoreMem`, `LoadMemTSO`, and `StoreMemTSO` operations of 1, 2, 4, or 8 bytes. The effective guest address is materialized with the same base/offset/extension/scale rules as the generated memory operand, before the access; the event is emitted after the load/store, so a faulting access does not produce a completed-operation event. Guest RIP is attached from the most recent valid `GuestOpcode` marker.
 
-First build a **scalar-only, opt-in prototype** covering `LoadMem`, `StoreMem`, `LoadMemTSO`, and `StoreMemTSO` for clearly understood 1-, 2-, 4-, and 8-byte cases. Begin with GPR accesses; add scalar FPR cases only when their emitted access width and ABI handling are covered by tests. Exclude 128-/256-bit vector widths from this first stage. Use `CpuStateFrame::Thread` as the initial per-thread association point for collector state, subject to the re-entry/thread-lifetime review. Include event buffering, overflow accounting, and a synthetic guest fixture. Keep pair/vector/gather/atomic/repeated-string operations explicitly unsupported in the capability report until their semantics are implemented and tested.
+The callback preserves the JIT's dynamic/static GPR and FPR state using the existing emitter spill/fill conventions. The ARM64EC argument-register path has been corrected to move the four callback arguments from x10–x13 into x0–x3. This correction has not yet been compiled or tested on ARM64EC.
 
-Do not change the current telemetry file format in this prototype. Add a separate event/session/export path, then adapt it to the common profile schema only after the event semantics are stable.
+A session drainer consumes one 8,192-event ring per guest thread and writes a separate `*.memory-access.jsonl` file. The spool/export path currently caps output at 512 MiB and reports queue overflow, output-limit drops, missing guest RIPs, and write errors in its summary when output remains writable. The event format is FEX-specific JSONL v1, not the shared cross-backend access-profile schema and not a change to `.telem`.
+
+Not yet implemented or qualified: FPR scalar operations, pair/vector/masked/gather/repeated/atomic/prefetch/cache-maintenance operations, aggregate mode, sampling, synthetic guest fixtures, telemetry-on/off semantic equivalence, fault tests, benchmarks, and cross-checks against QEMU. The per-thread registry currently has no explicit thread-count cap. FEXCore embedders other than `FEXInterpreter` must explicitly own the process-level `Telemetry::Initialize()` / `Shutdown()` lifecycle. Keep this as an experimental backend until native AArch64 build/test runs and guest-level validation pass.
