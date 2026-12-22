@@ -25,6 +25,16 @@ TEST_CASE("Memory access telemetry event records guest-space metadata") {
   CHECK(Event.Class == MemoryAccessClass::Scalar);
 }
 
+#ifndef FEX_DISABLE_TELEMETRY
+TEST_CASE("Memory access recorder publishes guest-thread retirement") {
+  MemoryAccessRecorder Recorder {7, true};
+
+  CHECK_FALSE(Recorder.IsRetired());
+  RetireMemoryAccessThread(&Recorder);
+  CHECK(Recorder.IsRetired());
+}
+#endif
+
 TEST_CASE("SPSC event buffer preserves FIFO order and counts overflow") {
   SPSCEventBuffer<MemoryAccessEvent, 4> Buffer;
 
