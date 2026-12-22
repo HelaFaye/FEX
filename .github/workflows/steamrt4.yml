@@ -16,10 +16,13 @@ env:
 
 jobs:
   steamrt4_build:
-    runs-on: ${{ matrix.arch }}
+    # Fork-local (HelaFaye/FEX): GitHub-hosted runners by default; the upstream
+    # self-hosted labels only when the repository variable
+    # FEX_SELF_HOSTED_RUNNERS is 'true'.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        arch: [[self-hosted, ARM64, distrobox]]
+        include: ${{ fromJSON(vars.FEX_SELF_HOSTED_RUNNERS == 'true' && '[{"label":"ARM64","runner":["self-hosted","ARM64","distrobox"]}]' || '[{"label":"ARM64","runner":"ubuntu-24.04-arm"}]') }}
       fail-fast: false
 
     steps:
@@ -29,7 +32,7 @@ jobs:
         fetch-tags: 'true'
 
     - name: Set runner label
-      run: echo "runner_label=${{ matrix.arch[1] }}" >> $GITHUB_ENV
+      run: echo "runner_label=${{ matrix.label }}" >> $GITHUB_ENV
 
     - name: Setup Build Environment
       uses: ./.github/workflows/setup-env
@@ -37,6 +40,15 @@ jobs:
         setup-rootfs: false
 
     # Setup everything required.
+    - name: Install distrobox (GitHub-hosted)
+      # Fork-local: self-hosted distrobox runners have it preinstalled. On the
+      # hosted runner distrobox uses the preinstalled Docker.
+      if: ${{ runner.environment == 'github-hosted' }}
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends distrobox
+        distrobox --version
+
     - name : distrobox setup
       run: |
         distrobox create -Y -i registry.gitlab.steamos.cloud/steamrt/steamrt4/sdk/arm64:4.0.20251117.183306 steamrt4 || true

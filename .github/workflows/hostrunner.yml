@@ -17,10 +17,13 @@ env:
 
 jobs:
   hostrunner_tests:
-    runs-on: ${{ matrix.arch }}
+    # Fork-local (HelaFaye/FEX): GitHub-hosted runners by default; the upstream
+    # self-hosted labels only when the repository variable
+    # FEX_SELF_HOSTED_RUNNERS is 'true'.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        arch: [[self-hosted, x64]]
+        include: ${{ fromJSON(vars.FEX_SELF_HOSTED_RUNNERS == 'true' && '[{"label":"x64","runner":["self-hosted","x64"]}]' || '[{"label":"x64","runner":"ubuntu-24.04"}]') }}
       fail-fast: false
 
     steps:
@@ -31,7 +34,7 @@ jobs:
 
     - name: Set runner info
       run: |
-        echo "runner_label=${{ matrix.arch[1] }}" >> $GITHUB_ENV
+        echo "runner_label=${{ matrix.label }}" >> $GITHUB_ENV
         echo "runner_name=$(hostname)" >> $GITHUB_ENV
 
     - name: Setup Build Environment

@@ -16,10 +16,13 @@ env:
 
 jobs:
   instcountci_tests:
-    runs-on: ${{ matrix.arch }}
+    # Fork-local (HelaFaye/FEX): GitHub-hosted runners by default; the upstream
+    # self-hosted labels only when the repository variable
+    # FEX_SELF_HOSTED_RUNNERS is 'true'.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        arch: [[self-hosted, x64], [self-hosted, ARM64]]
+        include: ${{ fromJSON(vars.FEX_SELF_HOSTED_RUNNERS == 'true' && '[{"label":"x64","runner":["self-hosted","x64"]},{"label":"ARM64","runner":["self-hosted","ARM64"]}]' || '[{"label":"x64","runner":"ubuntu-24.04"},{"label":"ARM64","runner":"ubuntu-24.04-arm"}]') }}
       fail-fast: false
 
     steps:
@@ -30,7 +33,7 @@ jobs:
 
     - name: Set runner info
       run: |
-        echo "runner_label=${{ matrix.arch[1] }}" >> $GITHUB_ENV
+        echo "runner_label=${{ matrix.label }}" >> $GITHUB_ENV
         echo "runner_name=$(hostname)" >> $GITHUB_ENV
 
     - name: Setup Build Environment
@@ -38,7 +41,7 @@ jobs:
 
     - name: Set VIXL_SIM_ENABLED
       run: |
-        case '${{ matrix.arch[1] }}' in
+        case '${{ matrix.label }}' in
           x64) _sim=True ;;
           ARM64) _sim=False ;;
         esac
