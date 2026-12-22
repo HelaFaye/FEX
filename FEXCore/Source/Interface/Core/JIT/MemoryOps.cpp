@@ -674,6 +674,9 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OpSize AccessSize, bool IsWrite
   mov(TMP1, STATE.R());
   LoadConstant(ARMEmitter::Size::i64Bit, TMP2, CurrentGuestRIPValid ? CurrentGuestRIP : 0);
   if (!TMP_ABIARGS) {
+    // ARM64EC's JIT temporaries (x10-x13) do not alias the AAPCS argument registers.
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r0, TMP1);
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r1, TMP2);
     mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r2, TMP3);
     mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r3, TMP4);
   }
