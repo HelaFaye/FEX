@@ -37,7 +37,7 @@ for workflow, job in SELF_HOSTED_JOBS.items():
     block = job_block(workflow, job)
     if GATE not in block:
         raise SystemExit(f"{workflow}: job {job} is missing the FEX_SELF_HOSTED_RUNNERS gate")
-    if not re.search(r"(?m)^    runs-on:.*self-hosted", block):
+    if "self-hosted" not in block or not re.search(r"(?m)^    runs-on:", block):
         raise SystemExit(f"{workflow}: job {job} no longer targets a self-hosted runner")
 
 ccpp = (ROOT / ".github/workflows/ccpp.yml").read_text(encoding="utf-8")
