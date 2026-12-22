@@ -7,7 +7,7 @@
 
 ## 1. Fork policy and provenance boundary
 
-This work is permitted under the fork-local policy in the root `AGENTS.md`, `CLAUDE.md`, and `CONTRIBUTING.md`. AI-assisted work under that policy must remain in `HelaFaye/FEX`.
+This work is permitted under the fork-local policy in the root `AGENTS.md` and `CONTRIBUTING.md`. AI-assisted work under that policy must remain in `HelaFaye/FEX`.
 
 Do not submit AI-generated code, patches, or derivative contributions created under this fork-local permission to `FEX-Emu/FEX`. The upstream repository has its own independent contribution rules; the fork's policy does not grant an upstream exception. Preserve upstream copyright and license notices and record provenance for imported or adapted code.
 
