@@ -225,17 +225,26 @@ jobs:
         }
         with open(sys.argv[1], "w", encoding="utf-8") as output:
             json.dump(manifest, output, indent=2, sort_keys=True)
-            output.write("\\n")
+            output.write("\n")
         PY
 
         ARCHIVE="$ARTIFACT_DIR/fex-install-arm64-armv8.0.tar.gz"
-        tar -C "$STAGE" --sort=name --mtime="@$SOURCE_DATE_EPOCH" \\
-          --owner=0 --group=0 --numeric-owner -cf - usr | gzip -n > "$ARCHIVE.tmp"
+        tar -C "$STAGE" --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -cf - usr | gzip -n > "$ARCHIVE.tmp"
         mv "$ARCHIVE.tmp" "$ARCHIVE"
-        tar -tzf "$ARCHIVE" | awk '
-          /^\\// || /(^|\\/)\\.\\.($|\\/)/ || $0 !~ /^usr\\// { bad=1 }
-          END { exit bad }
-        '
+        python3 - "$ARCHIVE" <<'PY'
+        import sys
+        import tarfile
+        from pathlib import PurePosixPath
+
+        with tarfile.open(sys.argv[1], "r:gz") as archive:
+            members = archive.getmembers()
+        if not members:
+            raise SystemExit("FEX install archive is empty")
+        for member in members:
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or ".." in path.parts or not member.name.startswith("usr/"):
+                raise SystemExit(f"Unsafe or unexpected FEX archive member: {member.name}")
+        PY
         (
           cd "$ARTIFACT_DIR"
           sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256"
