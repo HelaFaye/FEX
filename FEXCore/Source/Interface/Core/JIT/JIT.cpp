@@ -31,6 +31,7 @@ $end_info$
 #include <FEXCore/Utils/LongJump.h>
 #include <FEXCore/Utils/Profiler.h>
 #include <FEXCore/Utils/Telemetry.h>
+#include <FEXCore/Utils/TelemetryAccess.h>
 #include <FEXCore/Utils/TypeDefines.h>
 #include <FEXCore/HLE/SyscallHandler.h>
 
@@ -636,6 +637,8 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
 
   RAPass = Thread->PassManager->GetPass<IR::RegisterAllocationPass>("RA");
 
+  MemoryAccessTelemetryEnabled = Thread->AccessRecorder != nullptr;
+
   RAPass->AddRegisters(IR::RegClass::GPR, GeneralRegisters.size());
   RAPass->AddRegisters(IR::RegClass::GPRFixed, StaticRegisters.size());
   RAPass->AddRegisters(IR::RegClass::FPR, GeneralFPRegisters.size());
@@ -673,6 +676,7 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
     }
     Ptrs.ExitFunctionLink = reinterpret_cast<uintptr_t>(&Arm64JITCore::ExitFunctionLink);
     Ptrs.RDRANDFallback = reinterpret_cast<uint64_t>(RDRANDFallback);
+    Ptrs.MemoryAccessCallback = Thread->AccessRecorder ? reinterpret_cast<uint64_t>(FEXCore::Telemetry::RecordMemoryAccess) : 0;
   }
 
   CurrentCodeBuffer = SharedCodeBuffers.GetLatest();
@@ -864,6 +868,8 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
   this->Entry = Entry;
   this->DebugData = DebugData;
   this->IR = IR;
+  CurrentGuestRIP = 0;
+  CurrentGuestRIPValid = false;
   RequiresFarARM64Jumps = false;
   SSANodeMultiplier = 24;
 
@@ -943,6 +949,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
   PendingCallReturnTargetLabel = nullptr;
 
   for (auto [BlockNode, BlockHeader] : IR->GetBlocks()) {
+    CurrentGuestRIPValid = false;
     auto BlockIROp = BlockHeader->CW<FEXCore::IR::IROp_CodeBlock>();
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
     LOGMAN_THROW_A_FMT(BlockIROp->Header.Op == IR::OP_CODEBLOCK, "IR type failed to be a code block");
@@ -991,6 +998,9 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
 
       BindOrRestart(Target);
     }
+
+    // Guest opcode provenance is scoped to this IR code block.
+    CurrentGuestRIPValid = false;
 
     for (auto [CodeNode, IROp] : IR->GetCode(BlockNode)) {
       switch (IROp->Op) {

@@ -388,6 +388,7 @@ struct JITPointers {
   uint64_t MonoBackpatcherWrite {};
   uint64_t RDRANDFallback {};
   uint64_t ThunkCallbackRet {};
+  uint64_t MemoryAccessCallback {};
 
   /**
    * @name Frontend handler pointers.

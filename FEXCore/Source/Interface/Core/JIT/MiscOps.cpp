@@ -41,6 +41,8 @@ DEF_OP(WFET) {
 
 DEF_OP(GuestOpcode) {
   auto Op = IROp->C<IR::IROp_GuestOpcode>();
+  CurrentGuestRIP = Entry + Op->GuestEntryOffset;
+  CurrentGuestRIPValid = true;
   // metadata
   DebugData->GuestOpcodes.push_back({Op->GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
 }

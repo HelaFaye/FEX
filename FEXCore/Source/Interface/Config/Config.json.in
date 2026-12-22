@@ -543,6 +543,16 @@
           "Disables telemetry at runtime.",
           "Useful for CI instcountCI mostly"
         ]
+      },
+      "EnableMemoryAccessTelemetry": {
+        "Type": "bool",
+        "Default": "false",
+        "AffectsCodeGen": "true",
+        "Desc": [
+          "Enables experimental guest scalar memory access telemetry.",
+          "Records completed 1, 2, 4 and 8 byte GPR loads and stores in the AArch64 JIT.",
+          "Can add substantial runtime overhead and produces a separate JSONL event file."
+        ]
       }
     },
     "Logging": {

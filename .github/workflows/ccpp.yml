@@ -17,6 +17,10 @@ env:
 
 jobs:
   build_plus_test:
+    # Fork-local: HelaFaye/FEX has no self-hosted ARMv8.0/8.2/9.0 runners, so
+    # these jobs would queue forever and the run would never complete. They
+    # run only when the repository variable FEX_SELF_HOSTED_RUNNERS is 'true'.
+    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
     runs-on: ${{ matrix.arch }}
     strategy:
       matrix:
@@ -26,6 +30,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
         fetch-depth: '0'
         fetch-tags: 'true'
 
@@ -41,7 +46,7 @@ jobs:
       run: |
         cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
           -DENABLE_X86_HOST_DEBUG=True -DBUILD_FEX_LINUX_TESTS=True -DBUILD_THUNKS=True \
-          -DCMAKE_INSTALL_PREFIX="$PWD"/build/install
+          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic
 
     # These steps make a lot of noise but rarely fail.
     # Put them in a separate step to make normal build logs easier to parse
@@ -52,8 +57,8 @@ jobs:
       id: build
       run: cmake --build build
 
-    - name: Install
-      run: cmake --build build --target install
+    - name: Install into a target-rooted staging tree
+      run: DESTDIR="$PWD/build/stage" cmake --build build --target install
 
     # GCC tests
     - name: GCC64 Target Tests
@@ -151,6 +156,276 @@ jobs:
     - name: Remove old SHM regions
       if: ${{ always() }}
       run: cmake --build build --target remove_old_shm_regions
+
+    - name: Upload results
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v7
+      timeout-minutes: 1
+      with:
+        name: Results-${{ env.runner_name }}-${{ env.runner_label }}
+        path: results/*.log
+        retention-days: 3
+
+  vexrock_armv8_0_artifact:
+    # Fork-local: build the VexRock ARM64 host runtime on GitHub's hosted
+    # ubuntu-24.04-arm runner. TUNE_ARCH=generic makes CMake pass
+    # -march=armv8-a+crc, so the binaries keep the ARMv8.0 baseline even though
+    # this runner's CPU is newer; the tests below run on that newer CPU.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        fetch-depth: '0'
+        fetch-tags: 'true'
+
+    - name: Set runner info
+      run: |
+        echo "runner_label=github-ubuntu-24.04-arm" >> $GITHUB_ENV
+        echo "runner_name=$(hostname)" >> $GITHUB_ENV
+
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends \
+          cmake ninja-build pkgconf clang lld llvm llvm-dev libclang-dev \
+          libssl-dev python3 python3-setuptools nasm \
+          qt6-base-dev qt6-declarative-dev \
+          libgl-dev libegl-dev libx11-dev libxrandr-dev libxcb1-dev libxshmfence-dev libasound2-dev \
+          libvulkan-dev libwayland-dev libdrm-dev \
+          libc6-dev-amd64-cross libc6-dev-i386-cross \
+          libgcc-13-dev-amd64-cross libstdc++-13-dev-amd64-cross \
+          libgcc-13-dev-i386-cross libstdc++-13-dev-i386-cross
+
+    - name: Setup Build Environment
+      uses: ./.github/workflows/setup-env
+      with:
+        setup-rootfs: false
+
+    - name: Configure CMake
+      run: |
+        # The runner image also carries a partial LLVM 17 whose Clang CMake
+        # package lacks its static libraries; use the LLVM that clang is from.
+        LLVM_PREFIX="$(dirname "$(dirname "$(readlink -f "$(command -v clang)")")")"
+        test -f "$LLVM_PREFIX/lib/cmake/clang/ClangConfig.cmake"
+        clang --version | head -n 1
+        echo "LLVM prefix: $LLVM_PREFIX"
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
+          -DBUILD_FEX_LINUX_TESTS=False -DBUILD_THUNKS=True -DENABLE_CCACHE=False \
+          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic \
+          -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" -DClang_DIR="$LLVM_PREFIX/lib/cmake/clang" \
+          -DCMAKE_INSTALL_LIBDIR=lib
+        # CMAKE_INSTALL_LIBDIR=lib: on Ubuntu, GNUInstallDirs would pick the
+        # multiarch lib/aarch64-linux-gnu. FEX compiles its HostThunks default
+        # from this libdir, and VexRock installs /usr/lib/fex-emu/HostThunks.
+
+    - name: Build
+      id: build
+      run: cmake --build build
+
+    - name: Install into a target-rooted staging tree
+      run: DESTDIR="$PWD/build/stage" cmake --build build --target install
+
+    - name: API Tests
+      uses: ./.github/workflows/test
+      with:
+        target: api_tests
+
+    - name: FEXCore API Tests
+      uses: ./.github/workflows/test
+      with:
+        target: fexcore_apitests
+
+    - name: ARM Emitter Tests
+      uses: ./.github/workflows/test
+      with:
+        target: emitter_tests
+
+    - name: Thunkgen tests
+      uses: ./.github/workflows/test
+      with:
+        target: thunkgen_tests
+
+    - name: ASM Tests
+      uses: ./.github/workflows/test
+      with:
+        target: asm_tests
+
+    - name: Remove old SHM regions
+      if: ${{ always() }}
+      run: cmake --build build --target remove_old_shm_regions
+
+    # Produce a relocatable /usr install tree from this native ARM64 build.
+    # VexRock consumes this immutable, checksummed artifact; it does not
+    # consume packages from the upstream FEX PPA.
+    - name: Package VexRock ARMv8.0 host runtime
+      if: ${{ success() }}
+      env:
+        EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        VEXROCK_FEX_TESTS: api_tests fexcore_apitests emitter_tests thunkgen_tests asm_tests
+      run: |
+        set -euo pipefail
+        SOURCE_SHA="$(git rev-parse HEAD)"
+        test "$SOURCE_SHA" = "$EXPECTED_SOURCE_SHA"
+        SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$SOURCE_SHA")"
+        STAGE="$PWD/build/stage"
+        ARTIFACT_DIR="$PWD/build/vexrock-fex-artifact"
+        test -x "$STAGE/usr/bin/FEX"
+        test -x "$STAGE/usr/bin/FEXBash"
+        test -x "$STAGE/usr/bin/FEXServer"
+        test -x "$STAGE/usr/bin/FEXRootFSFetcher"
+        test -d "$STAGE/usr/share/fex-emu"
+        test -d "$STAGE/usr/lib/fex-emu/HostThunks"
+        test -d "$STAGE/usr/share/fex-emu/GuestThunks"
+        mkdir -p "$STAGE/usr/share/doc/vexrock-fex/licenses"
+        for binary in FEX FEXBash FEXServer FEXRootFSFetcher; do
+          readelf -h "$STAGE/usr/bin/$binary" | grep -Fq 'AArch64'
+        done
+
+        # Do not register binfmt_misc from this distribution artifact. VexRock
+        # launches FEX explicitly and keeps qemu-user-static conflict handling
+        # under its own image policy.
+        rm -f "$STAGE/usr/lib/binfmt.d/FEX-x86.conf" "$STAGE/usr/lib/binfmt.d/FEX-x86_64.conf"
+        if find "$STAGE/usr" -type f -iname 'FEX*.conf' -print -quit | grep -q .; then
+          echo 'Unexpected FEX binfmt registration file remains in the staged tree.' >&2
+          exit 1
+        fi
+
+        mkdir -p "$STAGE/usr/share/vexrock" "$ARTIFACT_DIR"
+        BUILD_HOST_CPU="$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1)"
+        test -n "$BUILD_HOST_CPU"
+        export SOURCE_SHA SOURCE_DATE_EPOCH BUILD_HOST_CPU VEXROCK_FEX_TESTS
+        python3 - "$STAGE/usr/share/vexrock/fex-build-manifest.json" "$STAGE/usr/share/doc/vexrock-fex/licenses" <<'PY'
+        import hashlib
+        import json
+        import os
+        import re
+        import shutil
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        source_root = Path.cwd()
+        manifest_path = Path(sys.argv[1])
+        license_root = Path(sys.argv[2])
+        source_sha = os.environ["SOURCE_SHA"]
+        submodules = []
+        for line in subprocess.check_output(
+            ["git", "submodule", "status", "--recursive"], text=True
+        ).splitlines():
+            if not line:
+                continue
+            if line[0] in "-+U":
+                raise SystemExit(f"Submodule is not cleanly pinned: {line}")
+            fields = line[1:].split()
+            if len(fields) < 2:
+                raise SystemExit(f"Unparseable submodule status: {line}")
+            submodules.append({"path": fields[1], "commit": fields[0]})
+
+        # Preserve every tracked license/copyright/notice text from the main
+        # source tree and all recursively initialized submodules. Store each
+        # under its source-relative path and hash it into the provenance file.
+        repositories = [(source_root, Path("."))]
+        repositories.extend((source_root / item["path"], Path(item["path"])) for item in submodules)
+        license_files = []
+        candidate = re.compile(
+            r"^(license|copying|notice|copyright)(?:[._-].*)?$",
+            re.IGNORECASE,
+        )
+        for repository_root, archive_prefix in repositories:
+            if not repository_root.is_dir():
+                raise SystemExit(f"Missing checked-out FEX submodule: {repository_root}")
+            tracked = subprocess.check_output(
+                ["git", "-C", str(repository_root), "ls-files", "-z"],
+            ).split(b"\0")
+            for encoded in tracked:
+                if not encoded:
+                    continue
+                relative = Path(os.fsdecode(encoded))
+                if not candidate.match(relative.name):
+                    continue
+                source = repository_root / relative
+                if not source.is_file() or source.is_symlink():
+                    continue
+                archive_relative_path = archive_prefix / relative
+                archive_path = (
+                    Path("usr/share/doc/vexrock-fex/licenses") / archive_relative_path
+                ).as_posix()
+                destination = license_root / archive_relative_path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+                digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+                license_files.append({"path": archive_path, "sha256": digest})
+
+        license_files.sort(key=lambda item: item["path"])
+        if not license_files:
+            raise SystemExit("No tracked FEX or submodule license/notice files were staged.")
+        submodules.sort(key=lambda item: item["path"])
+        manifest = {
+            "schema": "vexrock-fex-install-v1",
+            "repository": "HelaFaye/FEX",
+            "source_commit": source_sha,
+            "architecture": "arm64",
+            "cpu_baseline": "armv8.0-a+crc",
+            "cmake_tune_arch": "generic",
+            "cmake_tune_cpu": "none",
+            "install_prefix": "/usr",
+            "build_thunks": True,
+            "binfmt_registration": False,
+            "experimental_memory_access_telemetry": "default-off; not enabled by this build",
+            "build_runner": "github-hosted ubuntu-24.04-arm",
+            "build_host_cpu": os.environ["BUILD_HOST_CPU"],
+            "tests_run": os.environ["VEXROCK_FEX_TESTS"].split(),
+            "tests_not_run": "gcc_target, fex_linux, posix, gvisor and struct_verifier need the self-hosted RootFS",
+            "submodules": submodules,
+            "license_files": license_files,
+            "source_date_epoch": int(os.environ["SOURCE_DATE_EPOCH"]),
+        }
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        with manifest_path.open("w", encoding="utf-8") as output:
+            json.dump(manifest, output, indent=2, sort_keys=True)
+            output.write("\n")
+        PY
+
+        ARCHIVE="$ARTIFACT_DIR/fex-install-arm64-armv8.0.tar.gz"
+        tar -C "$STAGE" --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -cf - usr | gzip -n > "$ARCHIVE.tmp"
+        mv "$ARCHIVE.tmp" "$ARCHIVE"
+        python3 - "$ARCHIVE" <<'PY'
+        import sys
+        import tarfile
+        from pathlib import PurePosixPath
+
+        with tarfile.open(sys.argv[1], "r:gz") as archive:
+            members = archive.getmembers()
+        if not members:
+            raise SystemExit("FEX install archive is empty")
+        for member in members:
+            path = PurePosixPath(member.name)
+            if member.name == "usr":
+                if not member.isdir():
+                    raise SystemExit("FEX install archive root 'usr' must be a directory.")
+                continue
+            if path.is_absolute() or ".." in path.parts or not member.name.startswith("usr/"):
+                raise SystemExit(f"Unsafe or unexpected FEX archive member: {member.name}")
+        PY
+        (
+          cd "$ARTIFACT_DIR"
+          sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256"
+          cp "$STAGE/usr/share/vexrock/fex-build-manifest.json" .
+        )
+        echo "Built FEX artifact for $SOURCE_SHA"
+        sha256sum "$ARCHIVE"
+
+    - name: Upload VexRock ARMv8.0 host runtime
+      if: ${{ success() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: fex-arm64-armv8.0-${{ github.event.pull_request.head.sha || github.sha }}
+        path: build/vexrock-fex-artifact/*
+        if-no-files-found: error
+        retention-days: 90
 
     - name: Upload results
       if: ${{ always() }}

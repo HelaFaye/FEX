@@ -628,7 +628,9 @@ ARMEmitter::Register Arm64JITCore::ApplyMemOperand(IR::OpSize AccessSize, ARMEmi
       return Base;
     }
     LoadConstant(ARMEmitter::Size::i64Bit, Tmp, Const);
-    add(ARMEmitter::Size::i64Bit, Tmp, Base, Tmp, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(OffsetScale));
+    // GenerateMemOperand encodes inline constants as byte displacements.
+    // Only register offsets are extended/scaled by OffsetScale.
+    add(ARMEmitter::Size::i64Bit, Tmp, Base, Tmp);
   } else {
     auto RegOffset = GetReg(Offset);
     switch (OffsetType) {
@@ -648,6 +650,53 @@ ARMEmitter::Register Arm64JITCore::ApplyMemOperand(IR::OpSize AccessSize, ARMEmi
     }
   }
   return Tmp;
+}
+
+void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OpSize AccessSize, bool IsWrite) {
+  if (!MemoryAccessTelemetryEnabled) {
+    return;
+  }
+
+  const auto Size = IR::OpSizeToSize(AccessSize);
+  if (Size != 1 && Size != 2 && Size != 4 && Size != 8) {
+    return;
+  }
+
+  // TMP3 contains the guest linear address captured before the guest access.
+  // This callback is emitted afterwards, so faulting operations produce no event.
+
+  const uint32_t SizeAndDirection = static_cast<uint32_t>(Size) | (IsWrite ? (1U << 8) : 0) |
+                                    (CurrentGuestRIPValid ? (1U << 9) : 0);
+
+  // TMP4 is the only JIT temporary guaranteed to survive the spill helpers.
+  // Preserve the guest address there; reconstruct the compact flags afterward.
+  mov(TMP4, TMP3);
+
+  // Preserve guest JIT state around the host-side recorder callback.
+  PushDynamicRegs(TMP1);
+  SpillStaticRegs(TMP1);
+
+  mov(TMP1, STATE);
+  LoadConstant(ARMEmitter::Size::i64Bit, TMP2, CurrentGuestRIPValid ? CurrentGuestRIP : 0);
+  mov(TMP3, TMP4);
+  LoadConstant(ARMEmitter::Size::i32Bit, TMP4, SizeAndDirection);
+  if (!TMP_ABIARGS) {
+    // ARM64EC's JIT temporaries (x10-x13) do not alias the AAPCS argument registers.
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r0, TMP1);
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r1, TMP2);
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r2, TMP3);
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r3, TMP4);
+  }
+
+  ldr(ARMEmitter::XReg::x4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.MemoryAccessCallback));
+  if (!CTX->Config.DisableVixlIndirectCalls) {
+    GenerateIndirectRuntimeCall<void, FEXCore::Core::CpuStateFrame*, uint64_t, uint64_t, uint32_t>(ARMEmitter::Reg::r4);
+  } else {
+    blr(ARMEmitter::Reg::r4);
+  }
+
+  FillStaticRegs();
+  PopDynamicRegs();
 }
 
 ARMEmitter::SVEMemOperand Arm64JITCore::GenerateSVEMemOperand(IR::OpSize AccessSize, ARMEmitter::Register Base, IR::OrderedNodeWrapper Offset,
@@ -706,6 +755,11 @@ DEF_OP(LoadMem) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress.X());
+  }
   const auto MemSrc = GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
 
   if (Op->Class == IR::RegClass::GPR) {
@@ -717,6 +771,10 @@ DEF_OP(LoadMem) {
     case IR::OpSize::i32Bit: ldr(Dst.W(), MemSrc); break;
     case IR::OpSize::i64Bit: ldr(Dst.X(), MemSrc); break;
     default: LOGMAN_MSG_A_FMT("Unhandled LoadMem size: {}", OpSize); break;
+    }
+
+    if (RecordAccess) {
+      EmitMemoryAccessTelemetry(OpSize, false);
     }
   } else {
     const auto Dst = GetVReg(Node);
@@ -769,11 +827,17 @@ DEF_OP(LoadMemTSO) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
 
   if (Op->Class == IR::RegClass::GPR) {
     LOGMAN_THROW_A_FMT(Op->Offset.IsInvalid() || CTX->HostFeatures.SupportsTSOImm9, "unexpected offset");
     LOGMAN_THROW_A_FMT(Op->OffsetScale == 1, "unexpected offset scale");
     LOGMAN_THROW_A_FMT(Op->OffsetType == IR::MemOffsetType::SXTX, "unexpected offset type");
+  }
+
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress.X());
   }
 
   if (CTX->HostFeatures.SupportsTSOImm9 && Op->Class == IR::RegClass::GPR) {
@@ -849,6 +913,10 @@ DEF_OP(LoadMemTSO) {
       // Half-barrier.
       dmb(ARMEmitter::BarrierScope::ISHLD);
     }
+  }
+
+  if (RecordAccess) {
+    EmitMemoryAccessTelemetry(OpSize, false);
   }
 }
 
@@ -1654,6 +1722,11 @@ DEF_OP(StoreMem) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress.X());
+  }
   const auto MemSrc = GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
 
   if (Op->Class == IR::RegClass::GPR) {
@@ -1696,6 +1769,10 @@ DEF_OP(StoreMem) {
       break;
     }
     default: LOGMAN_MSG_A_FMT("Unhandled StoreMem size: {}", OpSize); break;
+    }
+
+    if (RecordAccess) {
+      EmitMemoryAccessTelemetry(OpSize, true);
     }
   }
 }
@@ -1793,11 +1870,17 @@ DEF_OP(StoreMemTSO) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
 
   if (Op->Class == IR::RegClass::GPR) {
     LOGMAN_THROW_A_FMT(Op->Offset.IsInvalid() || CTX->HostFeatures.SupportsTSOImm9, "unexpected offset");
     LOGMAN_THROW_A_FMT(Op->OffsetScale == 1, "unexpected offset scale");
     LOGMAN_THROW_A_FMT(Op->OffsetType == IR::MemOffsetType::SXTX, "unexpected offset type");
+  }
+
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress.X());
   }
 
   if (CTX->HostFeatures.SupportsTSOImm9 && Op->Class == IR::RegClass::GPR) {
@@ -1858,6 +1941,9 @@ DEF_OP(StoreMemTSO) {
     }
     default: LOGMAN_MSG_A_FMT("Unhandled StoreMemTSO size: {}", OpSize); break;
     }
+  }
+  if (RecordAccess) {
+    EmitMemoryAccessTelemetry(OpSize, true);
   }
 }
 
