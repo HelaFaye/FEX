@@ -650,9 +650,7 @@ ARMEmitter::Register Arm64JITCore::ApplyMemOperand(IR::OpSize AccessSize, ARMEmi
   return Tmp;
 }
 
-void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR::OrderedNodeWrapper Offset,
-                                            IR::MemOffsetType OffsetType, uint8_t OffsetScale, IR::OpSize AccessSize,
-                                            bool IsWrite) {
+void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OpSize AccessSize, bool IsWrite) {
   if (!MemoryAccessTelemetryEnabled) {
     return;
   }
@@ -662,12 +660,8 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OrderedNodeWrapper Address, IR:
     return;
   }
 
-  // Materialize the exact guest linear address represented by the IR operands.
-  // This is after the guest access in the caller, so a faulting access never
-  // reaches the recorder. Linux FEX maps the guest virtual address directly.
-  const auto Base = GetReg(Address);
-  const auto EffectiveAddress = ApplyMemOperand(AccessSize, Base, TMP4, Offset, OffsetType, OffsetScale);
-  mov(TMP3, EffectiveAddress);
+  // TMP3 contains the guest linear address captured before the guest access.
+  // This callback is emitted afterwards, so faulting operations produce no event.
 
   const uint32_t SizeAndDirection = static_cast<uint32_t>(Size) | (IsWrite ? (1U << 8) : 0) |
                                     (CurrentGuestRIPValid ? (1U << 9) : 0);
