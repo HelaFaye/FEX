@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GATE = "if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}"
 SELF_HOSTED_JOBS = {
     ".github/workflows/ccpp.yml": "build_plus_test",
+    ".github/workflows/pr-code-format.yml": "code_formatter",
     ".github/workflows/glibc_fault.yml": "glibc_fault_test",
     ".github/workflows/hostrunner.yml": "hostrunner_tests",
     ".github/workflows/instcountci.yml": "instcountci_tests",

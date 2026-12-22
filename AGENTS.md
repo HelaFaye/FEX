@@ -10,6 +10,6 @@ Continue to preserve upstream copyright and license notices, maintain provenance
 
 ## Self-hosted CI runner policy
 
-- Every job that targets a `self-hosted` runner must have a job-level condition `if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}`. This prevents normal push/PR workflows from queueing indefinitely when this fork has no matching self-hosted runner registered.
+- Every job that targets a `self-hosted` runner must have a job-level condition requiring `vars.FEX_SELF_HOSTED_RUNNERS == 'true'` (combine it with any existing repository/branch guards). This prevents normal push/PR workflows from queueing indefinitely when this fork has no matching self-hosted runner registered.
 - The `build_plus_test` job in `.github/workflows/ccpp.yml` already follows this rule. Keep the GitHub-hosted `vexrock_armv8_0_artifact` job enabled; it is the supported CI path that produces VexRock's ARMv8.0 runtime artifact.
 - Run `python3 Scripts/CheckSelfHostedWorkflowGates.py` when changing any workflow's runner type, job ID, or self-hosted runner condition.

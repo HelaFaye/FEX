@@ -10,7 +10,7 @@ on:
 jobs:
   code_formatter:
     runs-on: [self-hosted, X64]
-    if: github.repository == 'FEX-Emu/FEX'
+    if: ${{ github.repository == 'FEX-Emu/FEX' && vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
 
     steps:
       - name: Checkout
