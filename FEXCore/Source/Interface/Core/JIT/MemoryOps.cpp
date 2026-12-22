@@ -665,7 +665,10 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OpSize AccessSize, bool IsWrite
 
   const uint32_t SizeAndDirection = static_cast<uint32_t>(Size) | (IsWrite ? (1U << 8) : 0) |
                                     (CurrentGuestRIPValid ? (1U << 9) : 0);
-  LoadConstant(ARMEmitter::Size::i32Bit, TMP4, SizeAndDirection);
+
+  // TMP4 is the only JIT temporary guaranteed to survive the spill helpers.
+  // Preserve the guest address there; reconstruct the compact flags afterward.
+  mov(TMP4, TMP3);
 
   // Preserve guest JIT state around the host-side recorder callback.
   PushDynamicRegs(TMP1);
@@ -673,6 +676,8 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OpSize AccessSize, bool IsWrite
 
   mov(TMP1, STATE.R());
   LoadConstant(ARMEmitter::Size::i64Bit, TMP2, CurrentGuestRIPValid ? CurrentGuestRIP : 0);
+  mov(TMP3, TMP4);
+  LoadConstant(ARMEmitter::Size::i32Bit, TMP4, SizeAndDirection);
   if (!TMP_ABIARGS) {
     // ARM64EC's JIT temporaries (x10-x13) do not alias the AAPCS argument registers.
     mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r0, TMP1);
