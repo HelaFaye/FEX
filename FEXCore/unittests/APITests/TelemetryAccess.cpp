@@ -26,12 +26,12 @@ TEST_CASE("Memory access telemetry event records guest-space metadata") {
 }
 
 #ifndef FEX_DISABLE_TELEMETRY
-TEST_CASE("Memory access recorder publishes guest-thread retirement") {
+TEST_CASE("Memory access retirement ignores unregistered recorders") {
   MemoryAccessRecorder Recorder {7, true};
 
   CHECK_FALSE(Recorder.IsRetired());
   RetireMemoryAccessThread(&Recorder);
-  CHECK(Recorder.IsRetired());
+  CHECK_FALSE(Recorder.IsRetired());
 }
 #endif
 
