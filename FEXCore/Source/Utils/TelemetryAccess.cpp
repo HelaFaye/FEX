@@ -366,7 +366,21 @@ MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest) {
 }
 
 void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept {
-  if (Recorder) {
+  if (!Recorder) {
+    return;
+  }
+
+  // Synchronize against drainer reclamation and session shutdown. If the
+  // session already released its registry, do not dereference the stale
+  // non-owning pointer stored in InternalThreadState.
+  std::lock_guard Lock(RecorderMutex);
+  if (!SessionStarted.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  const auto It = std::find_if(Recorders.begin(), Recorders.end(),
+                               [Recorder](const auto& Owned) { return Owned.get() == Recorder; });
+  if (It != Recorders.end()) {
     Recorder->Retired.store(true, std::memory_order_release);
   }
 }
