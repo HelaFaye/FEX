@@ -6,7 +6,7 @@ Fork-local (HelaFaye/FEX) hybrid runner policy:
   appear only in the branch taken when the repository variable
   FEX_SELF_HOSTED_RUNNERS is 'true', or (build_plus_test only) on a manual run
   with the orangepi input. The default branch uses GitHub-hosted runners only.
-- code_formatter keeps a job-level gate.
+- code_formatter and hostrunner_tests keep a job-level gate.
 - The GitHub-hosted VexRock artifact job stays enabled.
 """
 from pathlib import Path
@@ -19,7 +19,6 @@ HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
 HYBRID_JOBS = {
     ".github/workflows/ccpp.yml": "build_plus_test",
     ".github/workflows/glibc_fault.yml": "glibc_fault_test",
-    ".github/workflows/hostrunner.yml": "hostrunner_tests",
     ".github/workflows/instcountci.yml": "instcountci_tests",
     ".github/workflows/mingw_build.yml": "mingw_build",
     ".github/workflows/steamrt4.yml": "steamrt4_build",
@@ -28,6 +27,9 @@ HYBRID_JOBS = {
 }
 GATED_JOBS = {
     ".github/workflows/pr-code-format.yml": "code_formatter",
+    # Native x86 host tests: results depend on the physical CPU, so never on
+    # GitHub-hosted VMs.
+    ".github/workflows/hostrunner.yml": "hostrunner_tests",
 }
 # The only non-default, non-variable branch allowed: a manual Orange Pi run.
 ORANGEPI = [{"label": "ARMv8.2", "runner": ["self-hosted", "ARMv8.2", "orangepi"]}]
@@ -88,6 +90,8 @@ for workflow, job in GATED_JOBS.items():
     block = job_block(workflow, job)
     if not re.search(r"(?m)^    if: .*" + re.escape(VAR), block):
         fail(f"{workflow}: job {job} is missing the FEX_SELF_HOSTED_RUNNERS gate")
+    if "ubuntu-" in block:
+        fail(f"{workflow}: job {job} must not run on a GitHub-hosted runner")
 
 # The Orange Pi branch must be reachable only from a manual run.
 ccpp = (ROOT / ".github/workflows/ccpp.yml").read_text(encoding="utf-8")
