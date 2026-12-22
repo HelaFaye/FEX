@@ -215,7 +215,11 @@ jobs:
         cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
           -DBUILD_FEX_LINUX_TESTS=False -DBUILD_THUNKS=True -DENABLE_CCACHE=False \
           -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic \
-          -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" -DClang_DIR="$LLVM_PREFIX/lib/cmake/clang"
+          -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" -DClang_DIR="$LLVM_PREFIX/lib/cmake/clang" \
+          -DCMAKE_INSTALL_LIBDIR=lib
+        # CMAKE_INSTALL_LIBDIR=lib: on Ubuntu, GNUInstallDirs would pick the
+        # multiarch lib/aarch64-linux-gnu. FEX compiles its HostThunks default
+        # from this libdir, and VexRock installs /usr/lib/fex-emu/HostThunks.
 
     - name: Build
       id: build
