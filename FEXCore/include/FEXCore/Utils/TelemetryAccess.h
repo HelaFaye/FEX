@@ -157,6 +157,10 @@ public:
     return Is64BitGuest;
   }
 
+  [[nodiscard]] bool IsRetired() const noexcept {
+    return Retired.load(std::memory_order_acquire);
+  }
+
 private:
   friend MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest);
   friend void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept;
