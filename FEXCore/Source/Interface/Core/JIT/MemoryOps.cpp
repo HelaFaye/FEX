@@ -628,7 +628,9 @@ ARMEmitter::Register Arm64JITCore::ApplyMemOperand(IR::OpSize AccessSize, ARMEmi
       return Base;
     }
     LoadConstant(ARMEmitter::Size::i64Bit, Tmp, Const);
-    add(ARMEmitter::Size::i64Bit, Tmp, Base, Tmp, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(OffsetScale));
+    // GenerateMemOperand encodes inline constants as byte displacements.
+    // Only register offsets are extended/scaled by OffsetScale.
+    add(ARMEmitter::Size::i64Bit, Tmp, Base, Tmp);
   } else {
     auto RegOffset = GetReg(Offset);
     switch (OffsetType) {
