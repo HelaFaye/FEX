@@ -5,7 +5,14 @@ foreach(TEST ${TESTS})
   get_filename_component(TEST_NAME ${TEST} NAME_WLE)
   add_executable(FEXCore_Tests_${TEST_NAME} ${TEST})
 
-  target_link_libraries(FEXCore_Tests_${TEST_NAME} PRIVATE ${LIBS})
+  set(TEST_LIBS ${LIBS})
+  if (TEST_NAME STREQUAL "TelemetryAccess")
+    # Fork-local: the memory-access telemetry implementation lives in the
+    # static FEXCore library, not FEXCore_Base. Link it first so its own
+    # FEXCore_Base dependencies resolve after it.
+    list(PREPEND TEST_LIBS ${PROJECT_NAME})
+  endif()
+  target_link_libraries(FEXCore_Tests_${TEST_NAME} PRIVATE ${TEST_LIBS})
   target_include_directories(FEXCore_Tests_${TEST_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../Source/")
   target_compile_options(FEXCore_Tests_${TEST_NAME} PRIVATE ${FEX_TUNE_COMPILE_FLAGS})
 
