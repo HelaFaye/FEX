@@ -52,4 +52,18 @@ if [ -n "${GITHUB_ENV:-}" ]; then
   } >> "$GITHUB_ENV"
 fi
 
+# Socket buffer defaults. The pinned gVisor test binaries (RecvMsgTooLarge)
+# size a Unix datagram from SO_RCVBUF alone; Linux limits it by SO_SNDBUF, and
+# current gVisor uses min(SO_RCVBUF, SO_SNDBUF). Stock Linux has equal
+# defaults; some hosted runner images raise rmem_default. Log the values and
+# lower rmem_default to wmem_default so the runner matches stock Linux.
+for key in net.core.rmem_default net.core.wmem_default net.core.rmem_max net.core.wmem_max; do
+  printf '%s = %s\n' "$key" "$(sysctl -n "$key")"
+done
+rmem_default="$(sysctl -n net.core.rmem_default)"
+wmem_default="$(sysctl -n net.core.wmem_default)"
+if [ "$rmem_default" -gt "$wmem_default" ]; then
+  sudo sysctl -w net.core.rmem_default="$wmem_default" || exit 1
+fi
+
 df -h / | tail -n 1
