@@ -175,7 +175,7 @@ jobs:
         test -d "$STAGE/usr/lib/fex-emu/HostThunks"
         test -d "$STAGE/usr/share/fex-emu/GuestThunks"
         for binary in FEX FEXBash FEXServer FEXRootFSFetcher; do
-          readelf -h "$STAGE/usr/bin/$binary" | grep -Fq 'Machine:                           AArch64'
+          readelf -h "$STAGE/usr/bin/$binary" | grep -Fq 'AArch64'
         done
 
         # Do not register binfmt_misc from this distribution artifact. VexRock
