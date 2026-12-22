@@ -174,6 +174,7 @@ jobs:
         test -d "$STAGE/usr/share/fex-emu"
         test -d "$STAGE/usr/lib/fex-emu/HostThunks"
         test -d "$STAGE/usr/share/fex-emu/GuestThunks"
+        mkdir -p "$STAGE/usr/share/doc/vexrock-fex/licenses"
         for binary in FEX FEXBash FEXServer FEXRootFSFetcher; do
           readelf -h "$STAGE/usr/bin/$binary" | grep -Fq 'AArch64'
         done
@@ -189,12 +190,19 @@ jobs:
 
         mkdir -p "$STAGE/usr/share/vexrock" "$ARTIFACT_DIR"
         export SOURCE_SHA SOURCE_DATE_EPOCH
-        python3 - "$STAGE/usr/share/vexrock/fex-build-manifest.json" <<'PY'
+        python3 - "$STAGE/usr/share/vexrock/fex-build-manifest.json" "$STAGE/usr/share/doc/vexrock-fex/licenses" <<'PY'
+        import hashlib
         import json
         import os
+        import re
+        import shutil
         import subprocess
         import sys
+        from pathlib import Path
 
+        source_root = Path.cwd()
+        manifest_path = Path(sys.argv[1])
+        license_root = Path(sys.argv[2])
         source_sha = os.environ["SOURCE_SHA"]
         submodules = []
         for line in subprocess.check_output(
@@ -208,6 +216,43 @@ jobs:
             if len(fields) < 2:
                 raise SystemExit(f"Unparseable submodule status: {line}")
             submodules.append({"path": fields[1], "commit": fields[0]})
+
+        # Preserve every tracked license/copyright/notice text from the main
+        # source tree and all recursively initialized submodules. Store each
+        # under its source-relative path and hash it into the provenance file.
+        repositories = [(source_root, Path("."))]
+        repositories.extend((source_root / item["path"], Path(item["path"])) for item in submodules)
+        license_files = []
+        candidate = re.compile(
+            r"^(license|copying|notice|copyright)(?:[._-].*)?$",
+            re.IGNORECASE,
+        )
+        for repository_root, archive_prefix in repositories:
+            if not repository_root.is_dir():
+                raise SystemExit(f"Missing checked-out FEX submodule: {repository_root}")
+            tracked = subprocess.check_output(
+                ["git", "-C", str(repository_root), "ls-files", "-z"],
+            ).split(b"\0")
+            for encoded in tracked:
+                if not encoded:
+                    continue
+                relative = Path(os.fsdecode(encoded))
+                if not candidate.match(relative.name):
+                    continue
+                source = repository_root / relative
+                if not source.is_file() or source.is_symlink():
+                    continue
+                archive_path = (archive_prefix / relative).as_posix()
+                destination = license_root / archive_path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+                digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+                license_files.append({"path": archive_path, "sha256": digest})
+
+        license_files.sort(key=lambda item: item["path"])
+        if not license_files:
+            raise SystemExit("No tracked FEX or submodule license/notice files were staged.")
+        submodules.sort(key=lambda item: item["path"])
         manifest = {
             "schema": "vexrock-fex-install-v1",
             "repository": "HelaFaye/FEX",
@@ -221,9 +266,11 @@ jobs:
             "binfmt_registration": False,
             "experimental_memory_access_telemetry": "default-off; not enabled by this build",
             "submodules": submodules,
+            "license_files": license_files,
             "source_date_epoch": int(os.environ["SOURCE_DATE_EPOCH"]),
         }
-        with open(sys.argv[1], "w", encoding="utf-8") as output:
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        with manifest_path.open("w", encoding="utf-8") as output:
             json.dump(manifest, output, indent=2, sort_keys=True)
             output.write("\n")
         PY
