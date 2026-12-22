@@ -66,7 +66,7 @@ jobs:
       run: |
         cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
           -DENABLE_X86_HOST_DEBUG=True -DBUILD_FEX_LINUX_TESTS=True -DBUILD_THUNKS=True \
-          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic
+          -DCMAKE_INSTALL_PREFIX="$PWD"/build/install -DTUNE_CPU=none -DTUNE_ARCH=generic
 
     # These steps make a lot of noise but rarely fail.
     # Put them in a separate step to make normal build logs easier to parse
@@ -77,8 +77,11 @@ jobs:
       id: build
       run: cmake --build build
 
-    - name: Install into a target-rooted staging tree
-      run: DESTDIR="$PWD/build/stage" cmake --build build --target install
+    # Upstream's install prefix: the thunk_testlib tests load
+    # libfex_thunk_test.so from ${CMAKE_INSTALL_PREFIX}/lib. The packaged
+    # /usr tree is built by vexrock_armv8_0_artifact, not here.
+    - name: Install
+      run: cmake --build build --target install
 
     # GCC tests
     - name: GCC64 Target Tests
