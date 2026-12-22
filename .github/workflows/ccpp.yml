@@ -26,6 +26,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
         fetch-depth: '0'
         fetch-tags: 'true'
 
@@ -41,7 +42,7 @@ jobs:
       run: |
         cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
           -DENABLE_X86_HOST_DEBUG=True -DBUILD_FEX_LINUX_TESTS=True -DBUILD_THUNKS=True \
-          -DCMAKE_INSTALL_PREFIX="$PWD"/build/install
+          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic
 
     # These steps make a lot of noise but rarely fail.
     # Put them in a separate step to make normal build logs easier to parse
@@ -52,8 +53,8 @@ jobs:
       id: build
       run: cmake --build build
 
-    - name: Install
-      run: cmake --build build --target install
+    - name: Install into a target-rooted staging tree
+      run: DESTDIR="$PWD/build/stage" cmake --build build --target install
 
     # GCC tests
     - name: GCC64 Target Tests
@@ -151,6 +152,106 @@ jobs:
     - name: Remove old SHM regions
       if: ${{ always() }}
       run: cmake --build build --target remove_old_shm_regions
+
+    # Produce a relocatable /usr install tree only from the fully tested
+    # native ARMv8.0 build. VexRock consumes this immutable, checksummed
+    # artifact; it does not consume packages from the upstream FEX PPA.
+    - name: Package VexRock ARMv8.0 host runtime
+      if: ${{ success() && matrix.arch[1] == 'ARMv8.0' }}
+      env:
+        EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        set -euo pipefail
+        SOURCE_SHA="$(git rev-parse HEAD)"
+        test "$SOURCE_SHA" = "$EXPECTED_SOURCE_SHA"
+        SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$SOURCE_SHA")"
+        STAGE="$PWD/build/stage"
+        ARTIFACT_DIR="$PWD/build/vexrock-fex-artifact"
+        test -x "$STAGE/usr/bin/FEX"
+        test -x "$STAGE/usr/bin/FEXBash"
+        test -x "$STAGE/usr/bin/FEXServer"
+        test -x "$STAGE/usr/bin/FEXRootFSFetcher"
+        test -d "$STAGE/usr/share/fex-emu"
+        test -d "$STAGE/usr/lib/fex-emu/HostThunks"
+        test -d "$STAGE/usr/share/fex-emu/GuestThunks"
+        for binary in FEX FEXBash FEXServer FEXRootFSFetcher; do
+          readelf -h "$STAGE/usr/bin/$binary" | grep -Fq 'Machine:                           AArch64'
+        done
+
+        # Do not register binfmt_misc from this distribution artifact. VexRock
+        # launches FEX explicitly and keeps qemu-user-static conflict handling
+        # under its own image policy.
+        rm -f "$STAGE/usr/lib/binfmt.d/FEX-x86.conf" "$STAGE/usr/lib/binfmt.d/FEX-x86_64.conf"
+        if find "$STAGE/usr" -type f -iname 'FEX*.conf' -print -quit | grep -q .; then
+          echo 'Unexpected FEX binfmt registration file remains in the staged tree.' >&2
+          exit 1
+        fi
+
+        mkdir -p "$STAGE/usr/share/vexrock" "$ARTIFACT_DIR"
+        export SOURCE_SHA SOURCE_DATE_EPOCH
+        python3 - "$STAGE/usr/share/vexrock/fex-build-manifest.json" <<'PY'
+        import json
+        import os
+        import subprocess
+        import sys
+
+        source_sha = os.environ["SOURCE_SHA"]
+        submodules = []
+        for line in subprocess.check_output(
+            ["git", "submodule", "status", "--recursive"], text=True
+        ).splitlines():
+            if not line:
+                continue
+            if line[0] in "-+U":
+                raise SystemExit(f"Submodule is not cleanly pinned: {line}")
+            fields = line[1:].split()
+            if len(fields) < 2:
+                raise SystemExit(f"Unparseable submodule status: {line}")
+            submodules.append({"path": fields[1], "commit": fields[0]})
+        manifest = {
+            "schema": "vexrock-fex-install-v1",
+            "repository": "HelaFaye/FEX",
+            "source_commit": source_sha,
+            "architecture": "arm64",
+            "cpu_baseline": "armv8.0-a+crc",
+            "cmake_tune_arch": "generic",
+            "cmake_tune_cpu": "none",
+            "install_prefix": "/usr",
+            "build_thunks": True,
+            "binfmt_registration": False,
+            "experimental_memory_access_telemetry": "default-off; not enabled by this build",
+            "submodules": submodules,
+            "source_date_epoch": int(os.environ["SOURCE_DATE_EPOCH"]),
+        }
+        with open(sys.argv[1], "w", encoding="utf-8") as output:
+            json.dump(manifest, output, indent=2, sort_keys=True)
+            output.write("\\n")
+        PY
+
+        ARCHIVE="$ARTIFACT_DIR/fex-install-arm64-armv8.0.tar.gz"
+        tar -C "$STAGE" --sort=name --mtime="@$SOURCE_DATE_EPOCH" \\
+          --owner=0 --group=0 --numeric-owner -cf - usr | gzip -n > "$ARCHIVE.tmp"
+        mv "$ARCHIVE.tmp" "$ARCHIVE"
+        tar -tzf "$ARCHIVE" | awk '
+          /^\\// || /(^|\\/)\\.\\.($|\\/)/ || $0 !~ /^usr\\// { bad=1 }
+          END { exit bad }
+        '
+        (
+          cd "$ARTIFACT_DIR"
+          sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256"
+          cp "$STAGE/usr/share/vexrock/fex-build-manifest.json" .
+        )
+        echo "Built FEX artifact for $SOURCE_SHA"
+        sha256sum "$ARCHIVE"
+
+    - name: Upload VexRock ARMv8.0 host runtime
+      if: ${{ success() && matrix.arch[1] == 'ARMv8.0' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: fex-arm64-armv8.0-${{ github.event.pull_request.head.sha || github.sha }}
+        path: build/vexrock-fex-artifact/*
+        if-no-files-found: error
+        retention-days: 90
 
     - name: Upload results
       if: ${{ always() }}
