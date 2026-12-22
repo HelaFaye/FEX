@@ -817,11 +817,17 @@ DEF_OP(LoadMemTSO) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
 
   if (Op->Class == IR::RegClass::GPR) {
     LOGMAN_THROW_A_FMT(Op->Offset.IsInvalid() || CTX->HostFeatures.SupportsTSOImm9, "unexpected offset");
     LOGMAN_THROW_A_FMT(Op->OffsetScale == 1, "unexpected offset scale");
     LOGMAN_THROW_A_FMT(Op->OffsetType == IR::MemOffsetType::SXTX, "unexpected offset type");
+  }
+
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress);
   }
 
   if (CTX->HostFeatures.SupportsTSOImm9 && Op->Class == IR::RegClass::GPR) {
@@ -899,8 +905,8 @@ DEF_OP(LoadMemTSO) {
     }
   }
 
-  if (Op->Class == IR::RegClass::GPR) {
-    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, false);
+  if (RecordAccess) {
+    EmitMemoryAccessTelemetry(OpSize, false);
   }
 }
 
@@ -1854,11 +1860,17 @@ DEF_OP(StoreMemTSO) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
 
   if (Op->Class == IR::RegClass::GPR) {
     LOGMAN_THROW_A_FMT(Op->Offset.IsInvalid() || CTX->HostFeatures.SupportsTSOImm9, "unexpected offset");
     LOGMAN_THROW_A_FMT(Op->OffsetScale == 1, "unexpected offset scale");
     LOGMAN_THROW_A_FMT(Op->OffsetType == IR::MemOffsetType::SXTX, "unexpected offset type");
+  }
+
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress);
   }
 
   if (CTX->HostFeatures.SupportsTSOImm9 && Op->Class == IR::RegClass::GPR) {
@@ -1920,8 +1932,8 @@ DEF_OP(StoreMemTSO) {
     default: LOGMAN_MSG_A_FMT("Unhandled StoreMemTSO size: {}", OpSize); break;
     }
   }
-  if (Op->Class == IR::RegClass::GPR) {
-    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, true);
+  if (RecordAccess) {
+    EmitMemoryAccessTelemetry(OpSize, true);
   }
 }
 
