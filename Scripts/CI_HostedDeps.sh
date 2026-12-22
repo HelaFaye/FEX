@@ -8,7 +8,7 @@ set -uo pipefail
 packages=(
   cmake ninja-build pkgconf ccache git
   clang lld llvm llvm-dev libclang-dev
-  libssl-dev python3 python3-setuptools python3-xxhash squashfs-tools nasm
+  libssl-dev python3 python3-setuptools python3-xxhash python3-clang squashfs-tools nasm
   qt6-base-dev qt6-declarative-dev
   libgl-dev libegl-dev libx11-dev libxrandr-dev libxcb1-dev libxshmfence-dev libasound2-dev
   libvulkan-dev libwayland-dev libdrm-dev
