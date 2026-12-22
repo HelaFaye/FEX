@@ -16,6 +16,14 @@ env:
   FEX_PORTABLE: 1
 
 jobs:
+  self-hosted-workflow-policy:
+    name: Verify self-hosted workflow runner gates
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: Check job-level gates and the hosted FEX artifact exception
+      run: python3 Scripts/CheckSelfHostedWorkflowGates.py
+
   build_plus_test:
     # Fork-local: HelaFaye/FEX has no self-hosted ARMv8.0/8.2/9.0 runners, so
     # these jobs would queue forever and the run would never complete. They

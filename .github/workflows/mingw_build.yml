@@ -13,6 +13,7 @@ env:
 
 jobs:
   mingw_build:
+    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
     runs-on: ${{ matrix.arch }}
     strategy:
       matrix:
