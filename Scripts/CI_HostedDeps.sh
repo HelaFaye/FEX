@@ -35,13 +35,15 @@ sudo apt-get update || exit 1
 sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends "${packages[@]}" || exit 1
 
 # The runner image also carries a partial LLVM 17 whose Clang CMake package
-# lacks its static libraries. Point find_package at the LLVM that clang is from.
-llvm_prefix="$(dirname "$(dirname "$(readlink -f "$(command -v clang)")")")"
+# lacks its static libraries. Point find_package at the LLVM that the system
+# clang is from. Use /usr/bin/clang, not PATH: MinGW jobs put llvm-mingw's
+# clang first on PATH.
+llvm_prefix="$(dirname "$(dirname "$(readlink -f /usr/bin/clang)")")"
 if [ ! -f "$llvm_prefix/lib/cmake/clang/ClangConfig.cmake" ]; then
   echo "no ClangConfig.cmake under $llvm_prefix" >&2
   exit 1
 fi
-clang --version | head -n 1
+/usr/bin/clang --version | head -n 1
 echo "LLVM prefix: $llvm_prefix"
 if [ -n "${GITHUB_ENV:-}" ]; then
   {
