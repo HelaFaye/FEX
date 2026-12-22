@@ -17,6 +17,10 @@ env:
 
 jobs:
   build_plus_test:
+    # Fork-local: HelaFaye/FEX has no self-hosted ARMv8.0/8.2/9.0 runners, so
+    # these jobs would queue forever and the run would never complete. They
+    # run only when the repository variable FEX_SELF_HOSTED_RUNNERS is 'true'.
+    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
     runs-on: ${{ matrix.arch }}
     strategy:
       matrix:
@@ -153,13 +157,103 @@ jobs:
       if: ${{ always() }}
       run: cmake --build build --target remove_old_shm_regions
 
-    # Produce a relocatable /usr install tree only from the fully tested
-    # native ARMv8.0 build. VexRock consumes this immutable, checksummed
-    # artifact; it does not consume packages from the upstream FEX PPA.
+    - name: Upload results
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v7
+      timeout-minutes: 1
+      with:
+        name: Results-${{ env.runner_name }}-${{ env.runner_label }}
+        path: results/*.log
+        retention-days: 3
+
+  vexrock_armv8_0_artifact:
+    # Fork-local: build the VexRock ARM64 host runtime on GitHub's hosted
+    # ubuntu-24.04-arm runner. TUNE_ARCH=generic makes CMake pass
+    # -march=armv8-a+crc, so the binaries keep the ARMv8.0 baseline even though
+    # this runner's CPU is newer; the tests below run on that newer CPU.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        fetch-depth: '0'
+        fetch-tags: 'true'
+
+    - name: Set runner info
+      run: |
+        echo "runner_label=github-ubuntu-24.04-arm" >> $GITHUB_ENV
+        echo "runner_name=$(hostname)" >> $GITHUB_ENV
+
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends \
+          cmake ninja-build pkgconf clang lld llvm llvm-dev libclang-dev \
+          libssl-dev python3 python3-setuptools nasm \
+          qt6-base-dev qt6-declarative-dev \
+          libgl-dev libegl-dev libx11-dev libxshmfence-dev libasound2-dev \
+          libvulkan-dev libwayland-dev libdrm-dev \
+          libc6-dev-amd64-cross libc6-dev-i386-cross \
+          libgcc-13-dev-amd64-cross libstdc++-13-dev-amd64-cross \
+          libgcc-13-dev-i386-cross libstdc++-13-dev-i386-cross
+
+    - name: Setup Build Environment
+      uses: ./.github/workflows/setup-env
+      with:
+        setup-rootfs: false
+
+    - name: Configure CMake
+      run: |
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
+          -DBUILD_FEX_LINUX_TESTS=False -DBUILD_THUNKS=True -DENABLE_CCACHE=False \
+          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic
+
+    - name: Build
+      id: build
+      run: cmake --build build
+
+    - name: Install into a target-rooted staging tree
+      run: DESTDIR="$PWD/build/stage" cmake --build build --target install
+
+    - name: API Tests
+      uses: ./.github/workflows/test
+      with:
+        target: api_tests
+
+    - name: FEXCore API Tests
+      uses: ./.github/workflows/test
+      with:
+        target: fexcore_apitests
+
+    - name: ARM Emitter Tests
+      uses: ./.github/workflows/test
+      with:
+        target: emitter_tests
+
+    - name: Thunkgen tests
+      uses: ./.github/workflows/test
+      with:
+        target: thunkgen_tests
+
+    - name: ASM Tests
+      uses: ./.github/workflows/test
+      with:
+        target: asm_tests
+
+    - name: Remove old SHM regions
+      if: ${{ always() }}
+      run: cmake --build build --target remove_old_shm_regions
+
+    # Produce a relocatable /usr install tree from this native ARM64 build.
+    # VexRock consumes this immutable, checksummed artifact; it does not
+    # consume packages from the upstream FEX PPA.
     - name: Package VexRock ARMv8.0 host runtime
-      if: ${{ success() && matrix.arch[1] == 'ARMv8.0' }}
+      if: ${{ success() }}
       env:
         EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        VEXROCK_FEX_TESTS: api_tests fexcore_apitests emitter_tests thunkgen_tests asm_tests
       run: |
         set -euo pipefail
         SOURCE_SHA="$(git rev-parse HEAD)"
@@ -189,7 +283,9 @@ jobs:
         fi
 
         mkdir -p "$STAGE/usr/share/vexrock" "$ARTIFACT_DIR"
-        export SOURCE_SHA SOURCE_DATE_EPOCH
+        BUILD_HOST_CPU="$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1)"
+        test -n "$BUILD_HOST_CPU"
+        export SOURCE_SHA SOURCE_DATE_EPOCH BUILD_HOST_CPU VEXROCK_FEX_TESTS
         python3 - "$STAGE/usr/share/vexrock/fex-build-manifest.json" "$STAGE/usr/share/doc/vexrock-fex/licenses" <<'PY'
         import hashlib
         import json
@@ -268,6 +364,10 @@ jobs:
             "build_thunks": True,
             "binfmt_registration": False,
             "experimental_memory_access_telemetry": "default-off; not enabled by this build",
+            "build_runner": "github-hosted ubuntu-24.04-arm",
+            "build_host_cpu": os.environ["BUILD_HOST_CPU"],
+            "tests_run": os.environ["VEXROCK_FEX_TESTS"].split(),
+            "tests_not_run": "gcc_target, fex_linux, posix, gvisor and struct_verifier need the self-hosted RootFS",
             "submodules": submodules,
             "license_files": license_files,
             "source_date_epoch": int(os.environ["SOURCE_DATE_EPOCH"]),
@@ -308,7 +408,7 @@ jobs:
         sha256sum "$ARCHIVE"
 
     - name: Upload VexRock ARMv8.0 host runtime
-      if: ${{ success() && matrix.arch[1] == 'ARMv8.0' }}
+      if: ${{ success() }}
       uses: actions/upload-artifact@v7
       with:
         name: fex-arm64-armv8.0-${{ github.event.pull_request.head.sha || github.sha }}
