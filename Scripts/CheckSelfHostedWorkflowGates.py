@@ -36,7 +36,7 @@ def job_block(path: str, job: str) -> str:
 
 for workflow, job in SELF_HOSTED_JOBS.items():
     block = job_block(workflow, job)
-    if GATE not in block:
+    if "vars.FEX_SELF_HOSTED_RUNNERS == 'true'" not in block:
         raise SystemExit(f"{workflow}: job {job} is missing the FEX_SELF_HOSTED_RUNNERS gate")
     if "self-hosted" not in block or not re.search(r"(?m)^    runs-on:", block):
         raise SystemExit(f"{workflow}: job {job} no longer targets a self-hosted runner")
