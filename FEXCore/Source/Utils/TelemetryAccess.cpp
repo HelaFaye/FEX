@@ -32,6 +32,7 @@ std::mutex RecorderMutex;
 std::vector<std::unique_ptr<MemoryAccessRecorder>> Recorders;
 std::thread DrainThread;
 std::atomic<bool> SessionStarted {};
+std::atomic<uint64_t> ActiveMemoryAccessCallbacks {};
 std::atomic<bool> StopDrain {};
 std::atomic<bool> PauseRequested {};
 std::atomic<bool> AppendExisting {};
@@ -43,6 +44,27 @@ std::atomic<uint64_t> TotalOutputLimitDrops {};
 std::atomic<uint64_t> TotalWriteErrors {};
 bool RecorderRegistryLockedForFork {};
 fextl::string SpoolPath;
+
+class ActiveCallbackGuard final {
+public:
+  explicit ActiveCallbackGuard(std::atomic<uint64_t>& Counter) noexcept
+    : Counter {Counter} {}
+  ~ActiveCallbackGuard() {
+    Counter.fetch_sub(1, std::memory_order_release);
+  }
+
+  ActiveCallbackGuard(const ActiveCallbackGuard&) = delete;
+  ActiveCallbackGuard& operator=(const ActiveCallbackGuard&) = delete;
+
+private:
+  std::atomic<uint64_t>& Counter;
+};
+
+void WaitForActiveMemoryAccessCallbacks() {
+  while (ActiveMemoryAccessCallbacks.load(std::memory_order_acquire) != 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
 
 void* DrainMemoryAccessEvents(void*);
 
@@ -264,6 +286,7 @@ void PauseMemoryAccessTelemetryForFork() {
 
   PauseRequested.store(true, std::memory_order_release);
   StopDrain.store(true, std::memory_order_release);
+  WaitForActiveMemoryAccessCallbacks();
   if (DrainThread.joinable()) {
     DrainThread.join();
   }
@@ -309,8 +332,9 @@ void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName) {
     return;
   }
 
-  PauseRequested.store(false, std::memory_order_release);
+  PauseRequested.store(true, std::memory_order_release);
   StopDrain.store(true, std::memory_order_release);
+  WaitForActiveMemoryAccessCallbacks();
   if (DrainThread.joinable()) {
     DrainThread.join();
   }
@@ -327,14 +351,14 @@ void ShutdownMemoryAccessTelemetry(const fextl::string& ApplicationName) {
 }
 
 MemoryAccessRecorder* RegisterMemoryAccessThread(bool Is64BitGuest) {
-  if (!SessionStarted.load(std::memory_order_acquire)) {
+  if (!SessionStarted.load(std::memory_order_acquire) || PauseRequested.load(std::memory_order_acquire)) {
     return nullptr;
   }
 
   auto Recorder = std::make_unique<MemoryAccessRecorder>(NextThreadID.fetch_add(1, std::memory_order_relaxed), Is64BitGuest);
   auto* RecorderPtr = Recorder.get();
   std::lock_guard Lock(RecorderMutex);
-  if (!SessionStarted.load(std::memory_order_acquire)) {
+  if (!SessionStarted.load(std::memory_order_acquire) || PauseRequested.load(std::memory_order_acquire)) {
     return nullptr;
   }
   Recorders.push_back(std::move(Recorder));
@@ -349,12 +373,19 @@ void RetireMemoryAccessThread(MemoryAccessRecorder* Recorder) noexcept {
 
 void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t GuestAddress,
                         uint32_t SizeAndDirection) noexcept {
-  if (!Frame || !Frame->Thread) {
+  if (!SessionStarted.load(std::memory_order_acquire) || PauseRequested.load(std::memory_order_acquire) ||
+      !Frame || !Frame->Thread) {
+    return;
+  }
+
+  ActiveMemoryAccessCallbacks.fetch_add(1, std::memory_order_acq_rel);
+  ActiveCallbackGuard CallbackGuard {ActiveMemoryAccessCallbacks};
+  if (!SessionStarted.load(std::memory_order_acquire) || PauseRequested.load(std::memory_order_acquire)) {
     return;
   }
 
   auto* Recorder = Frame->Thread->AccessRecorder;
-  if (!Recorder) {
+  if (!Recorder || Recorder->IsRetired()) {
     return;
   }
 
