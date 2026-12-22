@@ -416,7 +416,7 @@ void RecordMemoryAccess(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t 
     .SizeBytes = Size,
     .Direction = IsWrite ? MemoryAccessDirection::Write : MemoryAccessDirection::Read,
     .Class = MemoryAccessClass::Scalar,
-    .Flags = HasGuestRIP ? MEMORY_ACCESS_EVENT_HAS_GUEST_RIP : 0,
+    .Flags = static_cast<uint8_t>(HasGuestRIP ? MEMORY_ACCESS_EVENT_HAS_GUEST_RIP : 0),
   };
   (void)Recorder->Events.TryPush(Event);
 }

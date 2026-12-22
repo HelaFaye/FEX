@@ -676,7 +676,7 @@ void Arm64JITCore::EmitMemoryAccessTelemetry(IR::OpSize AccessSize, bool IsWrite
   PushDynamicRegs(TMP1);
   SpillStaticRegs(TMP1);
 
-  mov(TMP1, STATE.R());
+  mov(TMP1, STATE);
   LoadConstant(ARMEmitter::Size::i64Bit, TMP2, CurrentGuestRIPValid ? CurrentGuestRIP : 0);
   mov(TMP3, TMP4);
   LoadConstant(ARMEmitter::Size::i32Bit, TMP4, SizeAndDirection);
@@ -758,7 +758,7 @@ DEF_OP(LoadMem) {
   const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
   if (RecordAccess) {
     const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
-    mov(TMP3, EffectiveAddress);
+    mov(TMP3, EffectiveAddress.X());
   }
   const auto MemSrc = GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
 
@@ -837,7 +837,7 @@ DEF_OP(LoadMemTSO) {
 
   if (RecordAccess) {
     const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
-    mov(TMP3, EffectiveAddress);
+    mov(TMP3, EffectiveAddress.X());
   }
 
   if (CTX->HostFeatures.SupportsTSOImm9 && Op->Class == IR::RegClass::GPR) {
@@ -1725,7 +1725,7 @@ DEF_OP(StoreMem) {
   const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
   if (RecordAccess) {
     const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
-    mov(TMP3, EffectiveAddress);
+    mov(TMP3, EffectiveAddress.X());
   }
   const auto MemSrc = GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
 
@@ -1880,7 +1880,7 @@ DEF_OP(StoreMemTSO) {
 
   if (RecordAccess) {
     const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
-    mov(TMP3, EffectiveAddress);
+    mov(TMP3, EffectiveAddress.X());
   }
 
   if (CTX->HostFeatures.SupportsTSOImm9 && Op->Class == IR::RegClass::GPR) {
