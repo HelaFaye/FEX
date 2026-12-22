@@ -37,6 +37,7 @@ std::atomic<bool> PauseRequested {};
 std::atomic<bool> AppendExisting {};
 std::atomic<uint64_t> NextThreadID {1};
 std::atomic<uint64_t> TotalWrittenEvents {};
+std::atomic<uint64_t> TotalRetiredBufferDrops {};
 std::atomic<uint64_t> TotalMissingGuestRIPEvents {};
 std::atomic<uint64_t> TotalOutputLimitDrops {};
 std::atomic<uint64_t> TotalWriteErrors {};
@@ -114,7 +115,8 @@ void* DrainMemoryAccessEvents(void*) {
 
     {
       std::lock_guard Lock(RecorderMutex);
-      for (const auto& Recorder : Recorders) {
+      for (auto RecorderIt = Recorders.begin(); RecorderIt != Recorders.end();) {
+        const auto& Recorder = *RecorderIt;
         MemoryAccessEvent Event {};
         while (Recorder->TryPopEvent(Event)) {
           DrainedAny = true;
@@ -167,7 +169,16 @@ void* DrainMemoryAccessEvents(void*) {
           ++BatchEvents;
         }
 
-        PendingEvents |= Recorder->GetPendingEventsApproximate() != 0;
+        const bool RecorderPending = Recorder->GetPendingEventsApproximate() != 0;
+        PendingEvents |= RecorderPending;
+        if (Recorder->IsRetired() && !RecorderPending) {
+          // Retirement happens after the guest thread stops producing. Preserve
+          // its final drop count before releasing the session-owned ring.
+          TotalRetiredBufferDrops.fetch_add(Recorder->GetDroppedEvents(), std::memory_order_relaxed);
+          RecorderIt = Recorders.erase(RecorderIt);
+        } else {
+          ++RecorderIt;
+        }
       }
     }
 
@@ -185,7 +196,7 @@ void* DrainMemoryAccessEvents(void*) {
     }
   }
 
-  uint64_t BufferDrops {};
+  uint64_t BufferDrops = TotalRetiredBufferDrops.load(std::memory_order_relaxed);
   {
     std::lock_guard Lock(RecorderMutex);
     for (const auto& Recorder : Recorders) {
@@ -239,6 +250,7 @@ void InitializeMemoryAccessTelemetry() {
   SpoolPath = Config::GetTelemetryDirectory() + fextl::fmt::format("memory-access.{}.tmp", Stamp);
 
   TotalWrittenEvents.store(0, std::memory_order_relaxed);
+  TotalRetiredBufferDrops.store(0, std::memory_order_relaxed);
   TotalMissingGuestRIPEvents.store(0, std::memory_order_relaxed);
   TotalOutputLimitDrops.store(0, std::memory_order_relaxed);
   TotalWriteErrors.store(0, std::memory_order_relaxed);
@@ -285,6 +297,7 @@ void DisableMemoryAccessTelemetryAfterFork() {
   // thread before fork. Release it in the child before returning to guest code.
   if (RecorderRegistryLockedForFork) {
     Recorders.clear();
+    TotalRetiredBufferDrops.store(0, std::memory_order_relaxed);
     SpoolPath.clear();
     RecorderRegistryLockedForFork = false;
     RecorderMutex.unlock();
