@@ -17,12 +17,14 @@ env:
 
 jobs:
   vixl_simulator:
-    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
-    runs-on: ${{ matrix.arch }}
+    # Fork-local (HelaFaye/FEX): GitHub-hosted runners by default; the upstream
+    # self-hosted labels only when the repository variable
+    # FEX_SELF_HOSTED_RUNNERS is 'true'.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
         # Only the x86-64 and armv9.0 runners are fast enough to run this
-        arch: [[self-hosted, x64], [self-hosted, ARMv9.0]]
+        include: ${{ fromJSON(vars.FEX_SELF_HOSTED_RUNNERS == 'true' && '[{"label":"x64","runner":["self-hosted","x64"]},{"label":"ARMv9.0","runner":["self-hosted","ARMv9.0"]}]' || '[{"label":"x64","runner":"ubuntu-24.04"},{"label":"ARMv9.0","runner":"ubuntu-24.04-arm"}]') }}
       fail-fast: false
 
     steps:
@@ -33,7 +35,7 @@ jobs:
 
     - name: Set runner info
       run: |
-        echo "runner_label=${{ matrix.arch[1] }}" >> $GITHUB_ENV
+        echo "runner_label=${{ matrix.label }}" >> $GITHUB_ENV
         echo "runner_name=$(hostname)" >> $GITHUB_ENV
 
     - name: Setup Build Environment

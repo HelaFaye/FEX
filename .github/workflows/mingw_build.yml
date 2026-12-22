@@ -13,11 +13,13 @@ env:
 
 jobs:
   mingw_build:
-    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
-    runs-on: ${{ matrix.arch }}
+    # Fork-local (HelaFaye/FEX): GitHub-hosted runners by default; the upstream
+    # self-hosted labels only when the repository variable
+    # FEX_SELF_HOSTED_RUNNERS is 'true'.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        arch: [[self-hosted, ARM64, mingw], [self-hosted, ARM64EC, mingw, ARM64]]
+        include: ${{ fromJSON(vars.FEX_SELF_HOSTED_RUNNERS == 'true' && '[{"label":"ARM64","runner":["self-hosted","ARM64","mingw"]},{"label":"ARM64EC","runner":["self-hosted","ARM64EC","mingw","ARM64"]}]' || '[{"label":"ARM64","runner":"ubuntu-24.04-arm"},{"label":"ARM64EC","runner":"ubuntu-24.04-arm"}]') }}
       fail-fast: false
 
     steps:
@@ -27,14 +29,19 @@ jobs:
         fetch-tags: 'true'
 
     - name: Set runner label
-      run: echo "runner_label=${{ matrix.arch[1] }}" >> $GITHUB_ENV
+      run: echo "runner_label=${{ matrix.label }}" >> $GITHUB_ENV
+
+    - name: Install llvm-mingw (GitHub-hosted)
+      # Fork-local: self-hosted MinGW runners have it preinstalled.
+      if: ${{ runner.environment == 'github-hosted' }}
+      run: bash Scripts/CI_HostedLLVMMingw.sh
 
     - name: Add MingGW to PATH
       run: echo "$HOME/llvm-mingw/build/bin/" >> $GITHUB_PATH
 
     - name: Set CC
       run: |
-        case '${{ matrix.arch[1] }}' in
+        case '${{ matrix.label }}' in
           x64) _cpu=x86_64 ;;
           ARM64) _cpu=aarch64 ;;
           ARM64EC) _cpu=arm64ec ;;

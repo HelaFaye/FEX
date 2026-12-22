@@ -7,6 +7,17 @@ on:
   pull_request:
     branches:
       - main
+  # Fork-local (HelaFaye/FEX): manual runs. With orangepi set, build_plus_test
+  # runs on a self-hosted Orange Pi 5 Plus runner (labels: self-hosted,
+  # ARMv8.2, orangepi) instead of the GitHub-hosted runner. Only people with
+  # write access can start a manual run, so pull-request code never reaches
+  # that machine.
+  workflow_dispatch:
+    inputs:
+      orangepi:
+        description: 'Run build_plus_test on the self-hosted Orange Pi 5 Plus (ARMv8.2)'
+        type: boolean
+        default: false
 
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
@@ -25,14 +36,15 @@ jobs:
       run: python3 Scripts/CheckSelfHostedWorkflowGates.py
 
   build_plus_test:
-    # Fork-local: HelaFaye/FEX has no self-hosted ARMv8.0/8.2/9.0 runners, so
-    # these jobs would queue forever and the run would never complete. They
-    # run only when the repository variable FEX_SELF_HOSTED_RUNNERS is 'true'.
-    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
-    runs-on: ${{ matrix.arch }}
+    # Fork-local (HelaFaye/FEX): GitHub-hosted ubuntu-24.04-arm (an Armv9.0
+    # Neoverse core) by default; the Orange Pi on a manual run with orangepi
+    # set; the upstream self-hosted ARMv8.0/8.2/9.0 matrix only when the
+    # repository variable FEX_SELF_HOSTED_RUNNERS is 'true'.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
     strategy:
       matrix:
-        arch: [[self-hosted, ARMv8.0], [self-hosted, ARMv8.2], [self-hosted, ARMv9.0]]
+        include: ${{ fromJSON(vars.FEX_SELF_HOSTED_RUNNERS == 'true' && '[{"label":"ARMv8.0","runner":["self-hosted","ARMv8.0"]},{"label":"ARMv8.2","runner":["self-hosted","ARMv8.2"]},{"label":"ARMv9.0","runner":["self-hosted","ARMv9.0"]}]' || (inputs.orangepi && '[{"label":"ARMv8.2","runner":["self-hosted","ARMv8.2","orangepi"]}]' || '[{"label":"ARMv9.0","runner":"ubuntu-24.04-arm"}]')) }}
       fail-fast: false
 
     steps:
@@ -44,7 +56,7 @@ jobs:
 
     - name: Set runner info
       run: |
-        echo "runner_label=${{ matrix.arch[1] }}" >> $GITHUB_ENV
+        echo "runner_label=${{ matrix.label }}" >> $GITHUB_ENV
         echo "runner_name=$(hostname)" >> $GITHUB_ENV
 
     - name: Setup Build Environment
@@ -118,7 +130,7 @@ jobs:
         target: thunkgen_tests
 
     - name: Test GL No-Thunks
-      if: ${{ steps.build.outcome == 'success' && matrix.arch[1] == 'x64' }}
+      if: ${{ steps.build.outcome == 'success' && matrix.label == 'x64' }}
       uses: ./.github/workflows/test
       with:
         target: thunk_functional_tests_nothunks
@@ -126,7 +138,7 @@ jobs:
         DISPLAY: ':0'
 
     - name: Test GL Thunks
-      if: ${{ steps.build.outcome == 'success' && matrix.arch[1] == 'x64' }}
+      if: ${{ steps.build.outcome == 'success' && matrix.label == 'x64' }}
       uses: ./.github/workflows/test
       with:
         target: thunk_functional_tests_thunks
