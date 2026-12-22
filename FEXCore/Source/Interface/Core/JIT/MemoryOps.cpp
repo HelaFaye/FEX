@@ -745,6 +745,11 @@ DEF_OP(LoadMem) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress);
+  }
   const auto MemSrc = GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
 
   if (Op->Class == IR::RegClass::GPR) {
@@ -758,7 +763,9 @@ DEF_OP(LoadMem) {
     default: LOGMAN_MSG_A_FMT("Unhandled LoadMem size: {}", OpSize); break;
     }
 
-    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, false);
+    if (RecordAccess) {
+      EmitMemoryAccessTelemetry(OpSize, false);
+    }
   } else {
     const auto Dst = GetVReg(Node);
 
@@ -1699,6 +1706,11 @@ DEF_OP(StoreMem) {
   const auto OpSize = IROp->Size;
 
   const auto MemReg = GetReg(Op->Addr);
+  const bool RecordAccess = MemoryAccessTelemetryEnabled && Op->Class == IR::RegClass::GPR;
+  if (RecordAccess) {
+    const auto EffectiveAddress = ApplyMemOperand(OpSize, MemReg, TMP3, Op->Offset, Op->OffsetType, Op->OffsetScale);
+    mov(TMP3, EffectiveAddress);
+  }
   const auto MemSrc = GenerateMemOperand(OpSize, MemReg, Op->Offset, Op->OffsetType, Op->OffsetScale);
 
   if (Op->Class == IR::RegClass::GPR) {
@@ -1743,7 +1755,9 @@ DEF_OP(StoreMem) {
     default: LOGMAN_MSG_A_FMT("Unhandled StoreMem size: {}", OpSize); break;
     }
 
-    EmitMemoryAccessTelemetry(Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale, OpSize, true);
+    if (RecordAccess) {
+      EmitMemoryAccessTelemetry(OpSize, true);
+    }
   }
 }
 
