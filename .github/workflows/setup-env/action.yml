@@ -9,6 +9,14 @@ inputs:
 runs:
   using: composite
   steps:
+    # Fork-local (HelaFaye/FEX): on GitHub-hosted runners, install what the
+    # upstream self-hosted runners have preinstalled. Self-hosted runners skip
+    # this step and the hosted RootFS steps below.
+    - name: Install dependencies (GitHub-hosted)
+      if: ${{ runner.environment == 'github-hosted' }}
+      shell: bash
+      run: bash Scripts/CI_HostedDeps.sh
+
     - name: Set rootfs paths
       if: ${{ inputs.setup-rootfs == 'true' }}
       shell: bash
@@ -16,6 +24,35 @@ runs:
         echo "FEX_ROOTFS_MOUNT=/mnt/AutoNFS/rootfs/" >> $GITHUB_ENV
         echo "FEX_ROOTFS_PATH=$HOME/Rootfs/" >> $GITHUB_ENV
         echo "FEX_ROOTFS=$HOME/Rootfs/" >> $GITHUB_ENV
+
+    # Fork-local: GitHub-hosted runners, and self-hosted runners such as the
+    # Orange Pi, have no upstream NFS share. Without it, download the pinned,
+    # hash-verified RootFS image into a cached directory and point
+    # CI_FetchRootFS.py at that instead.
+    - name: Choose rootfs source
+      id: rootfs_source
+      if: ${{ inputs.setup-rootfs == 'true' }}
+      shell: bash
+      run: |
+        if [ -f "$FEX_ROOTFS_MOUNT/RootFS_links.txt" ]; then
+          echo "local=false" >> $GITHUB_OUTPUT
+        else
+          echo "No RootFS share at $FEX_ROOTFS_MOUNT; using the pinned download"
+          echo "local=true" >> $GITHUB_OUTPUT
+          echo "FEX_ROOTFS_MOUNT=$HOME/rootfs-mount/" >> $GITHUB_ENV
+        fi
+
+    - name: Restore pinned rootfs image
+      if: ${{ steps.rootfs_source.outputs.local == 'true' }}
+      uses: actions/cache@v6
+      with:
+        path: ~/rootfs-mount
+        key: fex-rootfs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/CI_HostedRootFS.py') }}
+
+    - name: Fetch pinned rootfs image
+      if: ${{ steps.rootfs_source.outputs.local == 'true' }}
+      shell: bash
+      run: python3 Scripts/CI_HostedRootFS.py "$FEX_ROOTFS_MOUNT"
 
     - name: Update RootFS cache
       if: ${{ inputs.setup-rootfs == 'true' }}

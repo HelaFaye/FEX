@@ -17,6 +17,13 @@ env:
 
 jobs:
   hostrunner_tests:
+    # Fork-local (HelaFaye/FEX): self-hosted only. These tests run x86 code
+    # natively and compare it with results from a physical x86-64 machine;
+    # GitHub-hosted VMs land on varying CPU models and hypervisors, so their
+    # results differ from run to run. Runs only when the repository variable
+    # FEX_SELF_HOSTED_RUNNERS is 'true'; otherwise run them on a local x86-64
+    # host (see AGENTS.md).
+    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
     runs-on: ${{ matrix.arch }}
     strategy:
       matrix:

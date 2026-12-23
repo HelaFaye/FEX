@@ -66,7 +66,7 @@
         "uzp2 z1.h, z0.h, z0.h",
         "uzp1 z2.h, z0.h, z0.h",
         "splice z2.d, p6, z2.d, z1.d",
-        "ldr x0, [x28, #2368]",
+        "ldr x0, [x28, #2376]",
         "ld1b {z3.b}, p7/z, [x0]",
         "tbl z16.b, {z2.b}, z3.b"
       ]
@@ -91,7 +91,7 @@
         "uzp2 z1.s, z0.s, z0.s",
         "uzp1 z2.s, z0.s, z0.s",
         "splice z2.d, p6, z2.d, z1.d",
-        "ldr x0, [x28, #2368]",
+        "ldr x0, [x28, #2376]",
         "ld1b {z3.b}, p7/z, [x0]",
         "tbl z16.b, {z2.b}, z3.b"
       ]
@@ -116,7 +116,7 @@
         "uzp1 z2.h, z17.h, z18.h",
         "uzp2 z3.h, z17.h, z18.h",
         "sqadd z2.h, z2.h, z3.h",
-        "ldr x0, [x28, #2368]",
+        "ldr x0, [x28, #2376]",
         "ld1b {z3.b}, p7/z, [x0]",
         "tbl z16.b, {z2.b}, z3.b"
       ]
@@ -175,7 +175,7 @@
         "uzp1 z2.h, z17.h, z18.h",
         "uzp2 z3.h, z17.h, z18.h",
         "sub z2.h, z2.h, z3.h",
-        "ldr x0, [x28, #2368]",
+        "ldr x0, [x28, #2376]",
         "ld1b {z3.b}, p7/z, [x0]",
         "tbl z16.b, {z2.b}, z3.b"
       ]
@@ -200,7 +200,7 @@
         "uzp1 z2.s, z17.s, z18.s",
         "uzp2 z3.s, z17.s, z18.s",
         "sub z2.s, z2.s, z3.s",
-        "ldr x0, [x28, #2368]",
+        "ldr x0, [x28, #2376]",
         "ld1b {z3.b}, p7/z, [x0]",
         "tbl z16.b, {z2.b}, z3.b"
       ]
@@ -225,7 +225,7 @@
         "uzp1 z2.h, z17.h, z18.h",
         "uzp2 z3.h, z17.h, z18.h",
         "sqsub z2.h, z2.h, z3.h",
-        "ldr x0, [x28, #2368]",
+        "ldr x0, [x28, #2376]",
         "ld1b {z3.b}, p7/z, [x0]",
         "tbl z16.b, {z2.b}, z3.b"
       ]
@@ -919,7 +919,7 @@
         "sqxtunb z2.h, z17.s",
         "uzp1 z2.h, z2.h, z2.h",
         "splice z2.h, p6, z2.h, z1.h",
-        "ldr x0, [x28, #2368]",
+        "ldr x0, [x28, #2376]",
         "ld1b {z3.b}, p7/z, [x0]",
         "tbl z16.b, {z2.b}, z3.b"
       ]
@@ -4047,7 +4047,7 @@
         "Map 2 0b01 0x96 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2224]",
+        "ldr x0, [x28, #2232]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z17.d, z2.d",
         "mov z0.d, z2.d",
@@ -4073,7 +4073,7 @@
         "Map 2 0b01 0x96 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2240]",
+        "ldr x0, [x28, #2248]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z17.d, z2.d",
         "mov z0.d, z2.d",
@@ -4099,7 +4099,7 @@
         "Map 2 0b01 0x97 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2256]",
+        "ldr x0, [x28, #2264]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z17.d, z2.d",
         "mov z0.d, z2.d",
@@ -4125,7 +4125,7 @@
         "Map 2 0b01 0x97 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2272]",
+        "ldr x0, [x28, #2280]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z17.d, z2.d",
         "mov z0.d, z2.d",
@@ -4999,7 +4999,7 @@
         "Map 2 0b01 0xa6 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2224]",
+        "ldr x0, [x28, #2232]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z18.d, z2.d",
         "mov z0.d, z2.d",
@@ -5025,7 +5025,7 @@
         "Map 2 0b01 0xa6 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2240]",
+        "ldr x0, [x28, #2248]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z18.d, z2.d",
         "mov z0.d, z2.d",
@@ -5051,7 +5051,7 @@
         "Map 2 0b01 0xa7 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2256]",
+        "ldr x0, [x28, #2264]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z18.d, z2.d",
         "mov z0.d, z2.d",
@@ -5077,7 +5077,7 @@
         "Map 2 0b01 0xa7 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2272]",
+        "ldr x0, [x28, #2280]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z18.d, z2.d",
         "mov z0.d, z2.d",
@@ -5289,7 +5289,7 @@
         "Map 2 0b01 0xb6 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2224]",
+        "ldr x0, [x28, #2232]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z16.d, z2.d",
         "mov z16.d, z2.d",
@@ -5314,7 +5314,7 @@
         "Map 2 0b01 0xb6 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2240]",
+        "ldr x0, [x28, #2248]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z16.d, z2.d",
         "mov z16.d, z2.d",
@@ -5339,7 +5339,7 @@
         "Map 2 0b01 0xb7 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2256]",
+        "ldr x0, [x28, #2264]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z16.d, z2.d",
         "mov z16.d, z2.d",
@@ -5364,7 +5364,7 @@
         "Map 2 0b01 0xb7 256-bit"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2272]",
+        "ldr x0, [x28, #2280]",
         "ld1b {z2.b}, p7/z, [x0]",
         "eor z2.d, z16.d, z2.d",
         "mov z16.d, z2.d",

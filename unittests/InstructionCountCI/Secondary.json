@@ -3549,7 +3549,7 @@
       "ExpectedInstructionCount": 3,
       "Comment": "0x0f 0xc6",
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2560]",
+        "ldr x0, [x28, #2568]",
         "ldr q2, [x0, #16]",
         "tbl v16.16b, {v16.16b, v17.16b}, v2.16b"
       ]
@@ -3558,7 +3558,7 @@
       "ExpectedInstructionCount": 5,
       "Comment": "0x0f 0xc6",
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2560]",
+        "ldr x0, [x28, #2568]",
         "ldr q2, [x0, #16]",
         "mov v0.16b, v17.16b",
         "mov v1.16b, v16.16b",
@@ -3570,7 +3570,7 @@
       "Comment": "0x0f 0xc6",
       "ExpectedArm64ASM": [
         "ldr q2, [x4]",
-        "ldr x0, [x28, #2560]",
+        "ldr x0, [x28, #2568]",
         "ldr q3, [x0, #16]",
         "mov v0.16b, v16.16b",
         "mov v1.16b, v2.16b",
@@ -3619,7 +3619,7 @@
       "ExpectedInstructionCount": 3,
       "Comment": "Rotate the low three elements (cross product), seen in Final Fantasy XIV. Matching sources make this PSHUFD",
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2552]",
+        "ldr x0, [x28, #2560]",
         "ldr q2, [x0, #3216]",
         "tbl v16.16b, {v16.16b}, v2.16b"
       ]

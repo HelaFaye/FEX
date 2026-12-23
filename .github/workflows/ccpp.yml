@@ -7,6 +7,17 @@ on:
   pull_request:
     branches:
       - main
+  # Fork-local (HelaFaye/FEX): manual runs. With orangepi set, build_plus_test
+  # runs on a self-hosted Orange Pi 5 Plus runner (labels: self-hosted,
+  # ARMv8.2, orangepi) instead of the GitHub-hosted runner. Only people with
+  # write access can start a manual run, so pull-request code never reaches
+  # that machine.
+  workflow_dispatch:
+    inputs:
+      orangepi:
+        description: 'Run build_plus_test on the self-hosted Orange Pi 5 Plus (ARMv8.2)'
+        type: boolean
+        default: false
 
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
@@ -16,15 +27,24 @@ env:
   FEX_PORTABLE: 1
 
 jobs:
+  self-hosted-workflow-policy:
+    name: Verify self-hosted workflow runner gates
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: Check job-level gates and the hosted FEX artifact exception
+      run: python3 Scripts/CheckSelfHostedWorkflowGates.py
+
   build_plus_test:
-    # Fork-local: HelaFaye/FEX has no self-hosted ARMv8.0/8.2/9.0 runners, so
-    # these jobs would queue forever and the run would never complete. They
-    # run only when the repository variable FEX_SELF_HOSTED_RUNNERS is 'true'.
-    if: ${{ vars.FEX_SELF_HOSTED_RUNNERS == 'true' }}
-    runs-on: ${{ matrix.arch }}
+    # Fork-local (HelaFaye/FEX): GitHub-hosted ubuntu-24.04-arm (an Armv9.0
+    # Neoverse core) by default; the Orange Pi on a manual run with orangepi
+    # set; the upstream self-hosted ARMv8.0/8.2/9.0 matrix only when the
+    # repository variable FEX_SELF_HOSTED_RUNNERS is 'true'.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
     strategy:
       matrix:
-        arch: [[self-hosted, ARMv8.0], [self-hosted, ARMv8.2], [self-hosted, ARMv9.0]]
+        include: ${{ fromJSON(vars.FEX_SELF_HOSTED_RUNNERS == 'true' && '[{"label":"ARMv8.0","runner":["self-hosted","ARMv8.0"]},{"label":"ARMv8.2","runner":["self-hosted","ARMv8.2"]},{"label":"ARMv9.0","runner":["self-hosted","ARMv9.0"]}]' || (inputs.orangepi && '[{"label":"ARMv8.2","runner":["self-hosted","ARMv8.2","orangepi"]}]' || '[{"label":"ARMv9.0","runner":"ubuntu-24.04-arm"}]')) }}
       fail-fast: false
 
     steps:
@@ -36,7 +56,7 @@ jobs:
 
     - name: Set runner info
       run: |
-        echo "runner_label=${{ matrix.arch[1] }}" >> $GITHUB_ENV
+        echo "runner_label=${{ matrix.label }}" >> $GITHUB_ENV
         echo "runner_name=$(hostname)" >> $GITHUB_ENV
 
     - name: Setup Build Environment
@@ -46,7 +66,7 @@ jobs:
       run: |
         cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja -DENABLE_LTO=False -DENABLE_ASSERTIONS=True \
           -DENABLE_X86_HOST_DEBUG=True -DBUILD_FEX_LINUX_TESTS=True -DBUILD_THUNKS=True \
-          -DCMAKE_INSTALL_PREFIX=/usr -DTUNE_CPU=none -DTUNE_ARCH=generic
+          -DCMAKE_INSTALL_PREFIX="$PWD"/build/install -DTUNE_CPU=none -DTUNE_ARCH=generic
 
     # These steps make a lot of noise but rarely fail.
     # Put them in a separate step to make normal build logs easier to parse
@@ -57,8 +77,11 @@ jobs:
       id: build
       run: cmake --build build
 
-    - name: Install into a target-rooted staging tree
-      run: DESTDIR="$PWD/build/stage" cmake --build build --target install
+    # Upstream's install prefix: the thunk_testlib tests load
+    # libfex_thunk_test.so from ${CMAKE_INSTALL_PREFIX}/lib. The packaged
+    # /usr tree is built by vexrock_armv8_0_artifact, not here.
+    - name: Install
+      run: cmake --build build --target install
 
     # GCC tests
     - name: GCC64 Target Tests
@@ -110,7 +133,7 @@ jobs:
         target: thunkgen_tests
 
     - name: Test GL No-Thunks
-      if: ${{ steps.build.outcome == 'success' && matrix.arch[1] == 'x64' }}
+      if: ${{ steps.build.outcome == 'success' && matrix.label == 'x64' }}
       uses: ./.github/workflows/test
       with:
         target: thunk_functional_tests_nothunks
@@ -118,7 +141,7 @@ jobs:
         DISPLAY: ':0'
 
     - name: Test GL Thunks
-      if: ${{ steps.build.outcome == 'success' && matrix.arch[1] == 'x64' }}
+      if: ${{ steps.build.outcome == 'success' && matrix.label == 'x64' }}
       uses: ./.github/workflows/test
       with:
         target: thunk_functional_tests_thunks

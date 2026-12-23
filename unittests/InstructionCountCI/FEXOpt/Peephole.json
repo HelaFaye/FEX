@@ -137,7 +137,7 @@
       "ExpectedArm64ASM": [
         "ldr q2, [x28, #3536]",
         "movi v3.2d, #0x0",
-        "ldr x0, [x28, #2552]",
+        "ldr x0, [x28, #2560]",
         "ldr q4, [x0, #432]",
         "tbl v5.16b, {v16.16b}, v4.16b",
         "tbl v6.16b, {v17.16b}, v4.16b",
@@ -165,7 +165,7 @@
       "ExpectedArm64ASM": [
         "ldr q2, [x28, #3536]",
         "movi v3.2d, #0x0",
-        "ldr x0, [x28, #2552]",
+        "ldr x0, [x28, #2560]",
         "ldr q4, [x0, #432]",
         "tbl v5.16b, {v24.16b}, v4.16b",
         "tbl v6.16b, {v23.16b}, v4.16b",
@@ -195,7 +195,7 @@
       "ExpectedArm64ASM": [
         "ldr q2, [x28, #3536]",
         "movi v3.2d, #0x0",
-        "ldr x0, [x28, #2552]",
+        "ldr x0, [x28, #2560]",
         "ldr q4, [x0, #432]",
         "tbl v5.16b, {v16.16b}, v4.16b",
         "tbl v6.16b, {v18.16b}, v4.16b",
@@ -231,7 +231,7 @@
         "sha1msg2 xmm4, xmm3"
       ],
       "ExpectedArm64ASM": [
-        "ldr x0, [x28, #2552]",
+        "ldr x0, [x28, #2560]",
         "ldr q2, [x0, #432]",
         "tbl v3.16b, {v19.16b}, v2.16b",
         "tbl v4.16b, {v18.16b}, v2.16b",
@@ -269,7 +269,7 @@
         "mov v21.16b, v19.16b",
         "ldr q2, [x28, #3536]",
         "movi v3.2d, #0x0",
-        "ldr x0, [x28, #2552]",
+        "ldr x0, [x28, #2560]",
         "ldr q4, [x0, #432]",
         "tbl v5.16b, {v19.16b}, v4.16b",
         "tbl v6.16b, {v20.16b}, v4.16b",
