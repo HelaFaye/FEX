@@ -19,6 +19,7 @@ $end_info$
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/Threads.h>
 #include <FEXCore/Utils/Profiler.h>
+#include <FEXCore/Utils/Telemetry.h>
 #include <FEXCore/Utils/SHMStats.h>
 #include <FEXCore/Utils/EnumOperators.h>
 #include <FEXCore/Utils/EnumUtils.h>
@@ -813,6 +814,9 @@ NTSTATUS ProcessInit() {
     std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));
   }
 
+  // FEXCore embedders own the telemetry session lifecycle. The per-process
+  // configuration is loaded above, and Wine calls ProcessTerm before detach.
+  FEXCore::Telemetry::Initialize();
   return STATUS_SUCCESS;
 }
 
@@ -866,6 +870,11 @@ void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
     // This isn't 100% correct since another process calling `NtTerminateProcess` on our current process will SIGQUIT without warning.
     // We need WINE patches to capture this properly.
     SuspendAllThreads();
+  } else {
+    // Wine invokes the second callback after NtTerminateProcess returns and before
+    // LdrShutdownProcess. All other guest threads have been suspended above, so
+    // the process-scoped FEX telemetry session can now drain and close safely.
+    FEXCore::Telemetry::Shutdown(AppConfigName);
   }
 }
 
