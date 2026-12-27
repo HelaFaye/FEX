@@ -21,6 +21,7 @@ $end_info$
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/Threads.h>
 #include <FEXCore/Utils/Profiler.h>
+#include <FEXCore/Utils/Telemetry.h>
 #include <FEXCore/Utils/SHMStats.h>
 #include <FEXCore/Utils/EnumOperators.h>
 #include <FEXCore/Utils/EnumUtils.h>
@@ -136,6 +137,7 @@ namespace BridgeInstrs {
   void* UnixCall {};
 } // namespace BridgeInstrs
 
+static fextl::string AppConfigName {};
 fextl::unique_ptr<FEXCore::Context::Context> CTX;
 fextl::unique_ptr<FEX::DummyHandlers::DummySignalDelegator> SignalDelegator;
 fextl::unique_ptr<WowSyscallHandler> SyscallHandler;
@@ -626,14 +628,15 @@ void BTCpuProcessInit() {
   FEX::Windows::SetupThreadHandlers();
   const auto ExecutablePath = FEX::Windows::GetExecutableFilePath();
   const auto ExecutableName = FEX::Windows::BaseName(ExecutablePath);
-  FEX::Config::LoadConfig(fextl::string {ExecutableName}, _environ, FEX::ReadPortabilityInformation());
+  AppConfigName = ExecutableName;
+  FEX::Config::LoadConfig(AppConfigName, _environ, FEX::ReadPortabilityInformation());
   FEXCore::Config::ReloadMetaLayer();
   FEX::Windows::Logging::Init();
 
   FEXCore::Config::Set(FEXCore::Config::CONFIG_INTERPRETER_INSTALLED, "0");
   FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "0");
   FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, ExecutablePath);
-  FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, ExecutableName);
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, AppConfigName);
 
   FEXCore::Profiler::Init("", "");
 
@@ -698,10 +701,14 @@ void BTCpuProcessInit() {
     StatAllocHandler = fextl::make_unique<FEX::Windows::StatAlloc>(FEXCore::SHMStats::AppType::WIN_WOW64);
   }
 
-  if (StartupSleep() && (StartupSleepProcName().empty() || ExecutableName == StartupSleepProcName())) {
-    LogMan::Msg::IFmt("[{}][{}] Sleeping for {} seconds", GetCurrentProcessId(), ExecutableName, StartupSleep());
+  if (StartupSleep() && (StartupSleepProcName().empty() || AppConfigName == StartupSleepProcName())) {
+    LogMan::Msg::IFmt("[{}][{}] Sleeping for {} seconds", GetCurrentProcessId(), AppConfigName, StartupSleep());
     std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));
   }
+
+  // FEXCore embedders own the telemetry session lifecycle. The per-process
+  // configuration is loaded above, and Wine calls BTCpuProcessTerm before detach.
+  FEXCore::Telemetry::Initialize();
 }
 
 static void SuspendAllThreads() {
@@ -755,6 +762,11 @@ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
     // This isn't 100% correct since another process calling `NtTerminateProcess` on our current process will SIGQUIT without warning.
     // We need WINE patches to capture this properly.
     SuspendAllThreads();
+  } else {
+    // Wine invokes the second callback after NtTerminateProcess returns and before
+    // LdrShutdownProcess. All other guest threads have been suspended above, so
+    // the process-scoped FEX telemetry session can now drain and close safely.
+    FEXCore::Telemetry::Shutdown(AppConfigName);
   }
 }
 
